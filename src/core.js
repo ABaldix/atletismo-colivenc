@@ -26,14 +26,14 @@ const Nucleo = (() => {
 
   function fmtMarca(v, medida, unidad = true) {
     if (v === null || v === undefined || v === '') return '';
-    return medida === 'tiempo' ? fmtTiempo(v) : fmtMetros(v) + (unidad ? ' m' : '');
+    return medida === 'tiempo' ? fmtTiempo(v) : fmtMetros(v) + (unidad ? ' m' : ''); // metros y altura
   }
 
   // Convierte lo que teclea el juez en un número (segundos o metros). Devuelve {valor} o {error}
   function leerMarca(txt, medida) {
     let t = String(txt || '').trim().toLowerCase().replace(/,/g, '.').replace(/\s+/g, '').replace(/["”″]$/, '').replace(/(m|s|seg)$/, '');
     if (!t) return { vacio: true };
-    if (medida === 'metros') {
+    if (medida === 'metros' || medida === 'altura') {
       if (!/^\d{1,3}(\.\d{1,3})?$/.test(t)) return { error: 'Escribe los metros, por ejemplo 3.45' };
       const v = Number(t);
       if (!(v > 0 && v < 200)) return { error: 'Marca fuera de rango' };
@@ -68,8 +68,41 @@ const Nucleo = (() => {
     return { valor: Math.round(total * 1000) / 1000 };
   }
 
+  // Altura con listón: cada fila es una altura (valor) con sus intentos en «detalle» (O, XO, XXO, X, XX, XXX, -, X-, XX-)
+  const RE_ALTURA = /^(X{0,2}O|X{1,3}|X{0,2}-)$/;
+  function infoAltura(filas) {
+    const alts = filas
+      .filter((f) => f.detalle && f.valor !== null && f.valor !== undefined)
+      .map((f) => ({ altura: Number(f.valor), detalle: f.detalle }))
+      .sort((a, b) => a.altura - b.altura);
+    let mejor = null;
+    let fallosTotal = 0;
+    let fallosEnMejor = 0;
+    let fallosHastaMejor = 0;
+    for (const f of alts) {
+      const x = (f.detalle.match(/X/g) || []).length;
+      fallosTotal += x;
+      if (f.detalle.includes('O')) {
+        mejor = f.altura;
+        fallosEnMejor = x;
+        fallosHastaMejor = fallosTotal;
+      }
+    }
+    const secuencia = alts.map((f) => f.detalle).join('').replace(/-/g, '');
+    const seguidos = (secuencia.match(/X*$/) || [''])[0].length;
+    return { alts, mejor, fallosEnMejor, fallosHastaMejor, fallosTotal, eliminado: seguidos >= 3, seguidos };
+  }
+
   // Resumen de las marcas de un atleta en una prueba
   function resumen(marcas, medida) {
+    if (medida === 'altura') {
+      const i = infoAltura(marcas);
+      if (i.mejor !== null) return { tipo: 'marca', valor: i.mejor, orden: [i.mejor], fe: i.fallosEnMejor, fh: i.fallosHastaMejor, info: i };
+      if (marcas.some((m) => m.estado === 'no_presentado')) return { tipo: 'NP', info: i };
+      if (marcas.some((m) => m.estado === 'descalificado')) return { tipo: 'DQ', info: i };
+      if (i.alts.some((f) => f.detalle.includes('X'))) return { tipo: i.eliminado ? 'NM' : 'pendiente', info: i };
+      return { tipo: 'pendiente', info: i };
+    }
     const validas = marcas.filter((m) => m.estado === 'valida' && m.valor !== null && m.valor !== undefined).map((m) => Number(m.valor));
     if (validas.length) {
       const orden = validas.sort((a, b) => (medida === 'tiempo' ? a - b : b - a));
@@ -86,7 +119,12 @@ const Nucleo = (() => {
 
   function comparar(a, b, medida) {
     // Tiempo: menor es mejor. Metros: mayor es mejor y se desempata con la 2ª, 3ª… mejor marca.
+    // Altura: mayor altura; empate → menos nulos en esa altura → menos nulos en total hasta ella.
     if (medida === 'tiempo') return a.orden[0] - b.orden[0];
+    if (medida === 'altura') {
+      if (Math.abs(a.valor - b.valor) > 1e-9) return b.valor - a.valor;
+      return a.fe - b.fe || a.fh - b.fh;
+    }
     const n = Math.max(a.orden.length, b.orden.length);
     for (let i = 0; i < n; i++) {
       const x = a.orden[i] ?? -Infinity;
@@ -96,8 +134,18 @@ const Nucleo = (() => {
     return 0;
   }
 
+  // Puntos del club: 1º = máximo (20), 2º = 19… y nunca menos del mínimo (10) si ha competido.
+  // Sin marca válida (nulos o descalificado) = mínimo. No presentado o sin empezar = 0.
+  function puntosDe(f, cfg) {
+    if (!cfg) return null;
+    if (f.puesto) return Math.max(cfg.min, cfg.max - (f.puesto - 1));
+    if (f.r.tipo === 'NM' || f.r.tipo === 'DQ') return cfg.min;
+    return 0;
+  }
+  const cfgPuntos = (cat) => (cat && cat.puntuacion_general === 'puntos_club' ? { max: cat.puntos_max ?? 20, min: cat.puntos_min ?? 10 } : null);
+
   // atletas: [{id, nombre, ...}] · marcasDe(atleta) -> [{intento, valor, estado}]
-  function clasificarPrueba(atletas, marcasDe, medida) {
+  function clasificarPrueba(atletas, marcasDe, medida, cfg) {
     const filas = atletas.map((a) => ({ atleta: a, r: resumen(marcasDe(a), medida) }));
     const con = filas.filter((f) => f.r.tipo === 'marca').sort((a, b) => comparar(a.r, b.r, medida));
     con.forEach((f, i) => {
@@ -107,37 +155,51 @@ const Nucleo = (() => {
       .filter((f) => f.r.tipo !== 'marca')
       .sort((a, b) => ORDEN_TIPO[a.r.tipo] - ORDEN_TIPO[b.r.tipo] || String(a.atleta.nombre).localeCompare(String(b.atleta.nombre), 'es'));
     resto.forEach((f) => (f.puesto = null));
-    return con.concat(resto);
+    const todas = con.concat(resto);
+    if (cfg) todas.forEach((f) => (f.puntos = puntosDe(f, cfg)));
+    return todas;
   }
 
   // Clasificación general de una categoría.
   // Quien no tiene marca válida en una prueba recibe el último puesto (nº de inscritos).
-  function clasificacionGeneral(atletas, pruebas, marcasDe, sistema) {
+  function clasificacionGeneral(atletas, pruebas, marcasDe, sistema, cfg) {
     const n = atletas.length;
-    const puestos = new Map(atletas.map((a) => [a, []]));
+    const det = new Map(atletas.map((a) => [a, []]));
     const conAlguna = new Set();
     const usadas = [];
+    const club = sistema === 'puntos_club';
+    if (club && !cfg) cfg = { max: 20, min: 10 };
     for (const p of pruebas) {
-      const cl = clasificarPrueba(atletas, (a) => marcasDe(a, p), p.medida);
+      const cl = clasificarPrueba(atletas, (a) => marcasDe(a, p), p.medida, club ? cfg : null);
       if (!cl.some((f) => f.puesto)) continue; // prueba aún sin marcas: no cuenta todavía
       usadas.push(p);
       for (const f of cl) {
-        puestos.get(f.atleta).push(f.puesto ?? n);
-        if (f.puesto) conAlguna.add(f.atleta);
+        det.get(f.atleta).push({ prueba: p, puesto: f.puesto ?? n, real: f.puesto, puntos: f.puntos, tipo: f.r.tipo });
+        if (f.puesto || (club && f.puntos > 0)) conAlguna.add(f.atleta);
       }
     }
     const filas = atletas.map((a) => {
-      const ps = puestos.get(a);
-      const total = sistema === 'puntos_puesto' ? ps.reduce((s, p) => s + (n - p + 1), 0) : ps.reduce((s, p) => s + p, 0);
-      return { atleta: a, puestos: ps, detalle: usadas.map((p, i) => ({ prueba: p, puesto: ps[i] })), total, tiene: conAlguna.has(a) };
+      const d = det.get(a);
+      let total;
+      if (club) total = d.reduce((s, x) => s + x.puntos, 0);
+      else if (sistema === 'puntos_puesto') total = d.reduce((s, x) => s + (n - x.puesto + 1), 0);
+      else total = d.reduce((s, x) => s + x.puesto, 0);
+      return { atleta: a, puestos: d.map((x) => x.puesto), detalle: d, total, tiene: conAlguna.has(a) };
     });
-    const con = filas.filter((f) => f.tiene).sort((a, b) => (sistema === 'puntos_puesto' ? b.total - a.total : a.total - b.total));
+    const mayorMejor = club || sistema === 'puntos_puesto';
+    const con = filas.filter((f) => f.tiene).sort((a, b) => (mayorMejor ? b.total - a.total : a.total - b.total));
     con.forEach((f, i) => (f.puesto = i > 0 && con[i - 1].total === f.total ? con[i - 1].puesto : i + 1));
     const sin = filas.filter((f) => !f.tiene).sort((a, b) => String(a.atleta.nombre).localeCompare(String(b.atleta.nombre), 'es'));
     sin.forEach((f) => (f.puesto = null));
     return con.concat(sin);
   }
 
-  return { fmtTiempo, fmtMarca, leerMarca, resumen, clasificarPrueba, clasificacionGeneral, TEXTO_TIPO };
+  // Texto corto de los intentos de altura: «0.80 O · 0.85 XO · 0.90 XXX»
+  const textoAltura = (filas) =>
+    infoAltura(filas)
+      .alts.map((f) => `${f.altura.toFixed(2)} ${f.detalle}`)
+      .join(' · ');
+
+  return { fmtTiempo, fmtMarca, leerMarca, resumen, clasificarPrueba, clasificacionGeneral, TEXTO_TIPO, infoAltura, RE_ALTURA, textoAltura, puntosDe, cfgPuntos };
 })();
 if (typeof module !== 'undefined') module.exports = Nucleo;

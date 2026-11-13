@@ -156,14 +156,14 @@ const Nucleo = (() => {
 
   function fmtMarca(v, medida, unidad = true) {
     if (v === null || v === undefined || v === '') return '';
-    return medida === 'tiempo' ? fmtTiempo(v) : fmtMetros(v) + (unidad ? ' m' : '');
+    return medida === 'tiempo' ? fmtTiempo(v) : fmtMetros(v) + (unidad ? ' m' : ''); // metros y altura
   }
 
   // Convierte lo que teclea el juez en un número (segundos o metros). Devuelve {valor} o {error}
   function leerMarca(txt, medida) {
     let t = String(txt || '').trim().toLowerCase().replace(/,/g, '.').replace(/\s+/g, '').replace(/["”″]$/, '').replace(/(m|s|seg)$/, '');
     if (!t) return { vacio: true };
-    if (medida === 'metros') {
+    if (medida === 'metros' || medida === 'altura') {
       if (!/^\d{1,3}(\.\d{1,3})?$/.test(t)) return { error: 'Escribe los metros, por ejemplo 3.45' };
       const v = Number(t);
       if (!(v > 0 && v < 200)) return { error: 'Marca fuera de rango' };
@@ -198,8 +198,41 @@ const Nucleo = (() => {
     return { valor: Math.round(total * 1000) / 1000 };
   }
 
+  // Altura con listón: cada fila es una altura (valor) con sus intentos en «detalle» (O, XO, XXO, X, XX, XXX, -, X-, XX-)
+  const RE_ALTURA = /^(X{0,2}O|X{1,3}|X{0,2}-)$/;
+  function infoAltura(filas) {
+    const alts = filas
+      .filter((f) => f.detalle && f.valor !== null && f.valor !== undefined)
+      .map((f) => ({ altura: Number(f.valor), detalle: f.detalle }))
+      .sort((a, b) => a.altura - b.altura);
+    let mejor = null;
+    let fallosTotal = 0;
+    let fallosEnMejor = 0;
+    let fallosHastaMejor = 0;
+    for (const f of alts) {
+      const x = (f.detalle.match(/X/g) || []).length;
+      fallosTotal += x;
+      if (f.detalle.includes('O')) {
+        mejor = f.altura;
+        fallosEnMejor = x;
+        fallosHastaMejor = fallosTotal;
+      }
+    }
+    const secuencia = alts.map((f) => f.detalle).join('').replace(/-/g, '');
+    const seguidos = (secuencia.match(/X*$/) || [''])[0].length;
+    return { alts, mejor, fallosEnMejor, fallosHastaMejor, fallosTotal, eliminado: seguidos >= 3, seguidos };
+  }
+
   // Resumen de las marcas de un atleta en una prueba
   function resumen(marcas, medida) {
+    if (medida === 'altura') {
+      const i = infoAltura(marcas);
+      if (i.mejor !== null) return { tipo: 'marca', valor: i.mejor, orden: [i.mejor], fe: i.fallosEnMejor, fh: i.fallosHastaMejor, info: i };
+      if (marcas.some((m) => m.estado === 'no_presentado')) return { tipo: 'NP', info: i };
+      if (marcas.some((m) => m.estado === 'descalificado')) return { tipo: 'DQ', info: i };
+      if (i.alts.some((f) => f.detalle.includes('X'))) return { tipo: i.eliminado ? 'NM' : 'pendiente', info: i };
+      return { tipo: 'pendiente', info: i };
+    }
     const validas = marcas.filter((m) => m.estado === 'valida' && m.valor !== null && m.valor !== undefined).map((m) => Number(m.valor));
     if (validas.length) {
       const orden = validas.sort((a, b) => (medida === 'tiempo' ? a - b : b - a));
@@ -216,7 +249,12 @@ const Nucleo = (() => {
 
   function comparar(a, b, medida) {
     // Tiempo: menor es mejor. Metros: mayor es mejor y se desempata con la 2ª, 3ª… mejor marca.
+    // Altura: mayor altura; empate → menos nulos en esa altura → menos nulos en total hasta ella.
     if (medida === 'tiempo') return a.orden[0] - b.orden[0];
+    if (medida === 'altura') {
+      if (Math.abs(a.valor - b.valor) > 1e-9) return b.valor - a.valor;
+      return a.fe - b.fe || a.fh - b.fh;
+    }
     const n = Math.max(a.orden.length, b.orden.length);
     for (let i = 0; i < n; i++) {
       const x = a.orden[i] ?? -Infinity;
@@ -226,8 +264,18 @@ const Nucleo = (() => {
     return 0;
   }
 
+  // Puntos del club: 1º = máximo (20), 2º = 19… y nunca menos del mínimo (10) si ha competido.
+  // Sin marca válida (nulos o descalificado) = mínimo. No presentado o sin empezar = 0.
+  function puntosDe(f, cfg) {
+    if (!cfg) return null;
+    if (f.puesto) return Math.max(cfg.min, cfg.max - (f.puesto - 1));
+    if (f.r.tipo === 'NM' || f.r.tipo === 'DQ') return cfg.min;
+    return 0;
+  }
+  const cfgPuntos = (cat) => (cat && cat.puntuacion_general === 'puntos_club' ? { max: cat.puntos_max ?? 20, min: cat.puntos_min ?? 10 } : null);
+
   // atletas: [{id, nombre, ...}] · marcasDe(atleta) -> [{intento, valor, estado}]
-  function clasificarPrueba(atletas, marcasDe, medida) {
+  function clasificarPrueba(atletas, marcasDe, medida, cfg) {
     const filas = atletas.map((a) => ({ atleta: a, r: resumen(marcasDe(a), medida) }));
     const con = filas.filter((f) => f.r.tipo === 'marca').sort((a, b) => comparar(a.r, b.r, medida));
     con.forEach((f, i) => {
@@ -237,38 +285,52 @@ const Nucleo = (() => {
       .filter((f) => f.r.tipo !== 'marca')
       .sort((a, b) => ORDEN_TIPO[a.r.tipo] - ORDEN_TIPO[b.r.tipo] || String(a.atleta.nombre).localeCompare(String(b.atleta.nombre), 'es'));
     resto.forEach((f) => (f.puesto = null));
-    return con.concat(resto);
+    const todas = con.concat(resto);
+    if (cfg) todas.forEach((f) => (f.puntos = puntosDe(f, cfg)));
+    return todas;
   }
 
   // Clasificación general de una categoría.
   // Quien no tiene marca válida en una prueba recibe el último puesto (nº de inscritos).
-  function clasificacionGeneral(atletas, pruebas, marcasDe, sistema) {
+  function clasificacionGeneral(atletas, pruebas, marcasDe, sistema, cfg) {
     const n = atletas.length;
-    const puestos = new Map(atletas.map((a) => [a, []]));
+    const det = new Map(atletas.map((a) => [a, []]));
     const conAlguna = new Set();
     const usadas = [];
+    const club = sistema === 'puntos_club';
+    if (club && !cfg) cfg = { max: 20, min: 10 };
     for (const p of pruebas) {
-      const cl = clasificarPrueba(atletas, (a) => marcasDe(a, p), p.medida);
+      const cl = clasificarPrueba(atletas, (a) => marcasDe(a, p), p.medida, club ? cfg : null);
       if (!cl.some((f) => f.puesto)) continue; // prueba aún sin marcas: no cuenta todavía
       usadas.push(p);
       for (const f of cl) {
-        puestos.get(f.atleta).push(f.puesto ?? n);
-        if (f.puesto) conAlguna.add(f.atleta);
+        det.get(f.atleta).push({ prueba: p, puesto: f.puesto ?? n, real: f.puesto, puntos: f.puntos, tipo: f.r.tipo });
+        if (f.puesto || (club && f.puntos > 0)) conAlguna.add(f.atleta);
       }
     }
     const filas = atletas.map((a) => {
-      const ps = puestos.get(a);
-      const total = sistema === 'puntos_puesto' ? ps.reduce((s, p) => s + (n - p + 1), 0) : ps.reduce((s, p) => s + p, 0);
-      return { atleta: a, puestos: ps, detalle: usadas.map((p, i) => ({ prueba: p, puesto: ps[i] })), total, tiene: conAlguna.has(a) };
+      const d = det.get(a);
+      let total;
+      if (club) total = d.reduce((s, x) => s + x.puntos, 0);
+      else if (sistema === 'puntos_puesto') total = d.reduce((s, x) => s + (n - x.puesto + 1), 0);
+      else total = d.reduce((s, x) => s + x.puesto, 0);
+      return { atleta: a, puestos: d.map((x) => x.puesto), detalle: d, total, tiene: conAlguna.has(a) };
     });
-    const con = filas.filter((f) => f.tiene).sort((a, b) => (sistema === 'puntos_puesto' ? b.total - a.total : a.total - b.total));
+    const mayorMejor = club || sistema === 'puntos_puesto';
+    const con = filas.filter((f) => f.tiene).sort((a, b) => (mayorMejor ? b.total - a.total : a.total - b.total));
     con.forEach((f, i) => (f.puesto = i > 0 && con[i - 1].total === f.total ? con[i - 1].puesto : i + 1));
     const sin = filas.filter((f) => !f.tiene).sort((a, b) => String(a.atleta.nombre).localeCompare(String(b.atleta.nombre), 'es'));
     sin.forEach((f) => (f.puesto = null));
     return con.concat(sin);
   }
 
-  return { fmtTiempo, fmtMarca, leerMarca, resumen, clasificarPrueba, clasificacionGeneral, TEXTO_TIPO };
+  // Texto corto de los intentos de altura: «0.80 O · 0.85 XO · 0.90 XXX»
+  const textoAltura = (filas) =>
+    infoAltura(filas)
+      .alts.map((f) => `${f.altura.toFixed(2)} ${f.detalle}`)
+      .join(' · ');
+
+  return { fmtTiempo, fmtMarca, leerMarca, resumen, clasificarPrueba, clasificacionGeneral, TEXTO_TIPO, infoAltura, RE_ALTURA, textoAltura, puntosDe, cfgPuntos };
 })();
 if (typeof module !== 'undefined') module.exports = Nucleo;
 
@@ -507,8 +569,8 @@ function prepararDatos(d) {
 
 const filaPos = (p) => `<div class="pos ${p && p <= 3 ? 'p' + p : ''}">${p || '–'}</div>`;
 
-function htmlPrueba(atletas, p, marcasDe, medallas, buscar) {
-  const cl = N.clasificarPrueba(atletas, (a) => marcasDe(a, p), p.medida);
+function htmlPrueba(atletas, p, marcasDe, medallas, buscar, cfg) {
+  const cl = N.clasificarPrueba(atletas, (a) => marcasDe(a, p), p.medida, cfg);
   if (!cl.length) return '<div class="vacio">Aún no hay niños inscritos.</div>';
   const hayAlgo = cl.some((f) => f.r.tipo !== 'pendiente');
   return (
@@ -517,33 +579,40 @@ function htmlPrueba(atletas, p, marcasDe, medallas, buscar) {
       .map((f) => {
         const ms = marcasDe(f.atleta, p).slice().sort((a, b) => a.intento - b.intento);
         const det =
-          p.intentos > 1 && ms.length
+          p.medida === 'altura'
+            ? esc(N.textoAltura(ms))
+            : p.intentos > 1 && ms.length
             ? ms.map((m) => (m.estado === 'valida' ? N.fmtMarca(m.valor, p.medida, false) : m.estado === 'nulo' ? 'X' : m.estado === 'no_presentado' ? 'NP' : 'DQ')).join(' · ')
             : '';
         const marca = f.r.tipo === 'marca' ? N.fmtMarca(f.r.valor, p.medida) : N.TEXTO_TIPO[f.r.tipo];
         const res = buscar && normaliza(f.atleta.nombre).includes(buscar);
         return `<div class="res ${res ? 'resaltado' : ''}">${medallas ? filaPos(f.puesto) : filaPos(f.puesto)}
           <div class="crece"><div class="nom">${esc(f.atleta.nombre)}${f.atleta.dorsal ? ` <span class="minitxt">#${esc(f.atleta.dorsal)}</span>` : ''}</div>${det ? `<div class="det">${det}</div>` : ''}</div>
-          <div class="marca ${f.r.tipo !== 'marca' ? 'suave' : ''}" style="${f.r.tipo !== 'marca' ? 'font-size:13px;font-weight:600' : ''}">${esc(marca)}</div></div>`;
+          <div style="text-align:right"><div class="marca ${f.r.tipo !== 'marca' ? 'suave' : ''}" style="${f.r.tipo !== 'marca' ? 'font-size:13px;font-weight:600' : ''}">${esc(marca)}</div>${cfg && f.puntos ? `<div class="det" style="font-weight:700;color:var(--azul2)">${f.puntos} pts</div>` : ''}</div></div>`;
       })
       .join('')
   );
 }
 
 function htmlGeneral(cat, atletas, marcasDe, buscar) {
-  const g = N.clasificacionGeneral(atletas, cat.pruebas, marcasDe, cat.puntuacion_general);
+  const cfg = N.cfgPuntos(cat);
+  const g = N.clasificacionGeneral(atletas, cat.pruebas, marcasDe, cat.puntuacion_general, cfg);
   if (!g.length) return '<div class="vacio">Aún no hay niños inscritos.</div>';
-  const sistema = cat.puntuacion_general === 'puntos_puesto' ? 'Puntos por puesto (gana quien más suma)' : 'Suma de puestos (gana quien menos suma)';
+  const sistema = cfg
+    ? `Puntos del club: ${cfg.max} al 1º, ${cfg.max - 1} al 2º… y mínimo ${cfg.min} por prueba. Gana quien más suma`
+    : cat.puntuacion_general === 'puntos_puesto'
+      ? 'Puntos por puesto (gana quien más suma). Si falta una prueba, cuenta como último puesto'
+      : 'Suma de puestos (gana quien menos suma). Si falta una prueba, cuenta como último puesto';
   if (!g.some((f) => f.tiene)) return '<div class="aviso info">La clasificación general aparecerá cuando haya marcas.</div>';
   return (
-    `<div class="aviso info peq">${sistema}. Si falta una prueba, cuenta como último puesto.</div>` +
+    `<div class="aviso info peq">${sistema}.</div>` +
     g
       .map((f) => {
         const res = buscar && normaliza(f.atleta.nombre).includes(buscar);
-        const det = f.detalle.map((x) => `${esc(x.prueba.nombre)}: ${x.puesto}º`).join(' · ');
+        const det = f.detalle.map((x) => `${esc(x.prueba.nombre)}: ${cfg ? (x.real ? x.real + 'º · ' : '') + x.puntos + ' pts' : x.puesto + 'º'}`).join(' · ');
         return `<div class="res ${res ? 'resaltado' : ''}">${filaPos(f.puesto)}
         <div class="crece"><div class="nom">${esc(f.atleta.nombre)}</div><div class="det">${det}</div></div>
-        <div class="marca">${f.tiene ? f.total + (cat.puntuacion_general === 'puntos_puesto' ? ' pts' : '') : '—'}</div></div>`;
+        <div class="marca">${f.tiene ? f.total + (cfg || cat.puntuacion_general === 'puntos_puesto' ? ' pts' : '') : '—'}</div></div>`;
       })
       .join('')
   );
@@ -597,7 +666,7 @@ async function vistaDirecto(id) {
     if (estado.tab === 'g') cuerpoHtml = htmlGeneral(cat, atletas, marcasDe, buscar);
     else if (estado.tab) {
       const p = cat.pruebas.find((x) => 'p' + x.cp_id === estado.tab);
-      cuerpoHtml = htmlPrueba(atletas, p, marcasDe, cat.clasificacion !== 'general', buscar);
+      cuerpoHtml = htmlPrueba(atletas, p, marcasDe, cat.clasificacion !== 'general', buscar, N.cfgPuntos(cat));
     }
     const enDirecto = d.competicion.estado === 'en_curso';
     const yBuscar = document.activeElement && document.activeElement.id === 'buscar';
@@ -667,7 +736,7 @@ async function vistaImprimir(id) {
     const atletas = atletasDe(cat.id);
     html += `<section class="imp-cat"><h2>${esc(cat.nombre)} <span class="suave peq">${esc(anios(cat))} · ${SEXO[cat.sexo]}</span></h2>`;
     if (cat.clasificacion !== 'prueba' && cat.pruebas.length > 1) html += `<h3>🏆 Clasificación general</h3>` + htmlGeneral(cat, atletas, marcasDe, '');
-    for (const p of cat.pruebas) html += `<h3 style="margin-top:14px">${esc(p.nombre)}</h3>` + htmlPrueba(atletas, p, marcasDe, true, '');
+    for (const p of cat.pruebas) html += `<h3 style="margin-top:14px">${esc(p.nombre)}</h3>` + htmlPrueba(atletas, p, marcasDe, true, '', N.cfgPuntos(cat));
     html += '</section>';
   }
   app.innerHTML = html;
@@ -735,7 +804,7 @@ function encolarMarca(comp, catId, ref, cp, intento, deseado) {
     if (!deseado && pendiente.version === 0 && !pendiente.conflicto && !enVuelo) {
       escribirCola(c.filter((o) => o.oid !== pendiente.oid)); // nunca llegó al servidor: se cancela
     } else {
-      Object.assign(pendiente, deseado ? { borrar: false, estado: deseado.estado, valor: deseado.valor } : { borrar: true, estado: null, valor: null }, { error: null, editado: Date.now() });
+      Object.assign(pendiente, deseado ? { borrar: false, estado: deseado.estado, valor: deseado.valor, detalle: deseado.detalle || null } : { borrar: true, estado: null, valor: null, detalle: null }, { error: null, editado: Date.now() });
       escribirCola(c);
     }
   } else {
@@ -754,11 +823,29 @@ function encolarMarca(comp, catId, ref, cp, intento, deseado) {
       borrar: !deseado,
       estado: deseado ? deseado.estado : null,
       valor: deseado ? deseado.valor : null,
+      detalle: deseado ? deseado.detalle || null : null,
       creado: Date.now(),
     });
     if (!escribirCola(c)) return;
   }
   procesarCola();
+}
+
+function encolarAlturas(comp, catId, cp, alturas) {
+  const c = leerCola();
+  c.push({ oid: uuid(), tipo: 'alturas', comp, cat: catId, cp, anadir: alturas, creado: Date.now() });
+  if (!escribirCola(c)) return;
+  procesarCola();
+}
+
+function aplicarAlturas(op, alturas) {
+  const cache = cacheCat(op.cat);
+  if (cache) {
+    const p = cache.pruebas.find((x) => x.cp_id === op.cp);
+    if (p) p.alturas = alturas;
+    guardarCacheCat(op.cat, cache);
+  }
+  quitarOp(op.oid);
 }
 
 function aplicarInscripcion(op, ins) {
@@ -812,6 +899,9 @@ async function procesarCola() {
         if (op.tipo === 'inscribir') {
           const r = await api('juez/inscribir', { method: 'POST', body: op.body, token: s.token });
           aplicarInscripcion(op, r.inscripcion);
+        } else if (op.tipo === 'alturas') {
+          const r = await api('juez/alturas', { method: 'PUT', body: { categoria_prueba_id: op.cp, anadir: op.anadir }, token: s.token });
+          aplicarAlturas(op, r.alturas);
         } else {
           const body = { categoria_prueba_id: op.cp, intento: op.intento, version: op.version, dispositivo: dispositivo() };
           if (op.ref[0] === 'i') body.inscripcion_id = +op.ref.slice(1);
@@ -820,6 +910,7 @@ async function procesarCola() {
           else {
             body.estado = op.estado;
             body.valor = op.valor;
+            if (op.detalle) body.detalle = op.detalle;
           }
           const r = await api('juez/marca', { method: 'PUT', body, token: s.token });
           // si el juez editó esta casilla mientras se enviaba, la edición nueva queda en otra operación
@@ -886,16 +977,23 @@ function pintarEstadoSync() {
 }
 $('#estado-sync').addEventListener('click', panelSync);
 
+function textoCelda(x, medida) {
+  if (!x) return 'vacía';
+  if (medida === 'altura' && x.detalle) return x.detalle.replace(/-/g, '–');
+  if (x.estado === 'valida') return N.fmtMarca(x.valor, medida);
+  return { nulo: 'Nulo', no_presentado: 'No presentado', descalificado: 'Descalificado', pasa: 'Pasa', en_curso: 'En curso' }[x.estado] || x.estado;
+}
+
 function describirOp(o) {
   const cache = cacheCat(o.cat);
   const vista = vistaCatLocal(o.cat);
   const nino = vista ? vista.inscritos.find((x) => x.ref === o.ref) : null;
   const nombre = nino ? nombreCompleto(nino) : o.local ? nombreCompleto(o.local) : 'Niño';
   if (o.tipo === 'inscribir') return `Inscribir a <b>${esc(nombreCompleto(o.local))}</b>`;
+  if (o.tipo === 'alturas') return `Añadir altura${o.anadir.length > 1 ? 's' : ''} ${o.anadir.map((h) => h.toFixed(2)).join(', ')} al listón`;
   const p = cache ? cache.pruebas.find((x) => x.cp_id === o.cp) : null;
   const medida = p ? p.medida : 'metros';
-  const txt = (x) => (!x ? 'vacía' : x.estado === 'valida' ? N.fmtMarca(x.valor, medida) : { nulo: 'Nulo', no_presentado: 'No presentado', descalificado: 'Descalificado' }[x.estado]);
-  return `<b>${esc(nombre)}</b> · ${esc(p ? p.nombre : 'Prueba')}${p && p.intentos > 1 ? ' · intento ' + o.intento : ''}<br>Tu marca: <b>${esc(txt(o.borrar ? null : o))}</b>`;
+  return `<b>${esc(nombre)}</b> · ${esc(p ? p.nombre : 'Prueba')}${medida === 'altura' ? (o.intento ? ' · ' + (o.intento / 100).toFixed(2) + ' m' : '') : p && p.intentos > 1 ? ' · intento ' + o.intento : ''}<br>Tu marca: <b>${esc(textoCelda(o.borrar ? null : o, medida))}</b>`;
 }
 
 function panelSync() {
@@ -917,7 +1015,7 @@ function panelSync() {
     const a = o.conflicto.actual;
     const cache = cacheCat(o.cat);
     const p = cache ? cache.pruebas.find((x) => x.cp_id === o.cp) : null;
-    const txtA = !a ? 'vacía (la borraron)' : a.estado === 'valida' ? N.fmtMarca(a.valor, p ? p.medida : 'metros') : { nulo: 'Nulo', no_presentado: 'No presentado', descalificado: 'Descalificado' }[a.estado];
+    const txtA = !a ? 'vacía (la borraron)' : textoCelda(a, p ? p.medida : 'metros');
     html += `<div class="tarjeta" style="border:2px solid #f1b5b5"><div class="peq" style="color:var(--rojo);font-weight:700">CONFLICTO</div>
       <p style="margin:6px 0">${describirOp(o)}<br>Marca que ya estaba guardada: <b>${esc(txtA)}</b>${a && a.dispositivo ? ` <span class="minitxt">(por ${esc(a.dispositivo)}${a.hora ? ' a las ' + esc(a.hora) : ''})</span>` : ''}</p>
       <div class="grid2"><button class="btn" data-dejar="${o.oid}">Dejar la guardada</button><button class="btn prim" data-mia="${o.oid}">Poner la mía</button></div></div>`;
@@ -1014,13 +1112,25 @@ function vistaCatLocal(catId) {
   for (const o of cola) {
     if (o.tipo !== 'marca') continue;
     if (o.borrar) celdas.set(o.key, { borrada: true, pendiente: true, conflicto: o.conflicto, error: o.error, intento: o.intento });
-    else celdas.set(o.key, { valor: o.valor, estado: o.estado, intento: o.intento, pendiente: true, conflicto: o.conflicto, error: o.error });
+    else celdas.set(o.key, { valor: o.valor, estado: o.estado, detalle: o.detalle, intento: o.intento, pendiente: true, conflicto: o.conflicto, error: o.error });
   }
-  return { ...c, inscritos, celdas };
+  const pruebas = c.pruebas.map((p) => {
+    if (p.medida !== 'altura') return p;
+    const set = new Set((p.alturas || []).map((h) => Math.round(h * 100)));
+    for (const o of cola) if (o.tipo === 'alturas' && o.cp === p.cp_id) o.anadir.forEach((h) => set.add(Math.round(h * 100)));
+    for (const [k, x] of celdas) if (!x.borrada && k.split('|')[1] == p.cp_id && x.intento > 0) set.add(x.intento);
+    return { ...p, alturas: [...set].sort((a, b) => a - b).map((x) => x / 100), alturasPend: cola.some((o) => o.tipo === 'alturas' && o.cp === p.cp_id) };
+  });
+  return { ...c, pruebas, inscritos, celdas };
 }
 
 function celdasDe(v, ref, p) {
   const r = [];
+  if (p.medida === 'altura') {
+    const pre = `${ref}|${p.cp_id}|`;
+    for (const [k, x] of v.celdas) if (k.startsWith(pre) && !x.borrada) r.push({ ...x, intento: +k.slice(pre.length) });
+    return r;
+  }
   for (let i = 1; i <= p.intentos; i++) {
     const x = v.celdas.get(claveCelda(ref, p.cp_id, i));
     if (x && !x.borrada) r.push({ ...x, intento: i });
@@ -1184,12 +1294,17 @@ async function vistaJuezCategoria(catId, tabInicial) {
         .join('');
     } else {
       const p = v.pruebas.find((x) => 'p' + x.cp_id === tab);
-      html += `<div class="fila" style="margin-bottom:10px"><div class="crece peq suave">${p.medida === 'tiempo' ? '⏱️ Tiempo' : '📏 Metros'} · ${p.intentos} intento(s)</div>
+      if (p.medida === 'altura') html += htmlAlturaJuez(v, p) + `<button class="btn blq" id="anadir" style="margin-top:12px">＋ Añadir niño que llega tarde</button>`;
+      else {
+      const p = v.pruebas.find((x) => 'p' + x.cp_id === tab);
+      html += `<div class="fila" style="margin-bottom:10px"><div class="crece peq suave">${p.medida === 'tiempo' ? '⏱️ Tiempo' : '📏 Metros'} · ${p.intentos} intento(s)${p.intentos === 6 ? ' (3 + mejora)' : ''}</div>
         <button class="btn mini" id="modo">${modoClasif ? '📋 Orden de lista' : '🏆 Ver clasificación'}</button></div>`;
       let filas = v.inscritos.map((a, i) => ({ a, i }));
       let puestos = new Map();
+      const puntosJ = new Map();
       if (modoClasif) {
-        const cl = N.clasificarPrueba(v.inscritos, (a) => celdasDe(v, a.ref, p), p.medida);
+        const cl = N.clasificarPrueba(v.inscritos, (a) => celdasDe(v, a.ref, p), p.medida, N.cfgPuntos(v.categoria));
+        cl.forEach((f) => puntosJ.set(f.atleta, f.puntos));
         filas = cl.map((f) => ({ a: f.atleta, i: v.inscritos.indexOf(f.atleta) }));
         cl.forEach((f) => puestos.set(f.atleta, f.puesto));
       }
@@ -1210,10 +1325,11 @@ async function vistaJuezCategoria(catId, tabInicial) {
               : '';
           const todasCeldas = Array.from({ length: p.intentos }, (_, k) => v.celdas.get(claveCelda(a.ref, p.cp_id, k + 1))).filter(Boolean);
           return `<button class="juez-item" data-marca="${esc(a.ref)}"><span class="num">${modoClasif ? (puestos.get(a) ? puestos.get(a) + 'º' : '–') : i + 1}</span>
-            <span class="crece"><span class="nom">${esc(nombreCompleto(a))}</span>${det}</span>${marca}${iconoSync({ pendiente: a.pendiente || todasCeldas.some((c) => c.pendiente), conflicto: todasCeldas.some((c) => c.conflicto), error: a.error || todasCeldas.some((c) => c.error) }, todasCeldas.length > 0)}</button>`;
+            <span class="crece"><span class="nom">${esc(nombreCompleto(a))}</span>${det}</span>${marca}${modoClasif && puntosJ.get(a) != null ? `<span class="etq">${puntosJ.get(a)} pts</span>` : ''}${iconoSync({ pendiente: a.pendiente || todasCeldas.some((c) => c.pendiente), conflicto: todasCeldas.some((c) => c.conflicto), error: a.error || todasCeldas.some((c) => c.error) }, todasCeldas.length > 0)}</button>`;
         })
         .join('');
       html += `<button class="btn blq" id="anadir" style="margin-top:12px">＋ Añadir niño que llega tarde</button>`;
+      }
     }
     app.innerHTML = html;
     $$('[data-tab]').forEach((b) =>
@@ -1225,7 +1341,8 @@ async function vistaJuezCategoria(catId, tabInicial) {
     );
     const m = $('#modo');
     if (m) m.addEventListener('click', () => ((modoClasif = !modoClasif), pintar()));
-    $('#anadir').addEventListener('click', () => hojaAnadirNino(v));
+    const btnAnadir = $('#anadir');
+    if (btnAnadir) btnAnadir.addEventListener('click', () => hojaAnadirNino(v));
     $$('[data-nino]').forEach((b) => b.addEventListener('click', () => hojaNino(v, b.dataset.nino)));
     $$('[data-marca]').forEach((b) =>
       b.addEventListener('click', () => {
@@ -1233,6 +1350,143 @@ async function vistaJuezCategoria(catId, tabInicial) {
         hojaMarca(catId, p, b.dataset.marca, modoClasif);
       })
     );
+    const pa = tab !== 'ninos' && v.pruebas.find((x) => 'p' + x.cp_id === tab);
+    if (pa && pa.medida === 'altura') enlazarAlturaJuez(v, pa);
+  }
+
+  // ---------------- ALTURA CON LISTÓN ----------------
+  function alturaActual(p) {
+    const guardada = LS.get('juez_alt_' + p.cp_id, null);
+    if (guardada !== null && p.alturas.some((h) => Math.abs(h - guardada) < 0.001)) return guardada;
+    return p.alturas.length ? p.alturas[p.alturas.length - 1] : null;
+  }
+
+  function htmlAlturaJuez(v, p) {
+    const h = alturaActual(p);
+    let html = `<div class="fila" style="margin-bottom:8px"><div class="crece peq suave">📶 Altura con listón · 3 intentos por altura</div>
+      <button class="btn mini" id="modo">${modoClasif ? '📋 Orden de lista' : '🏆 Ver clasificación'}</button></div>
+      <div class="chips" style="margin-bottom:4px">${p.alturas
+        .map((x) => `<button class="chip ${h !== null && Math.abs(x - h) < 0.001 ? 'on' : ''}" data-altura="${x}">${x.toFixed(2)}</button>`)
+        .join('')}<button class="chip" id="mas-altura" style="border-style:dashed">＋ Altura</button></div>`;
+    if (h === null) return html + '<div class="aviso info">Pon la primera altura del listón con «＋ Altura».</div>';
+    const cm = Math.round(h * 100);
+    html += `<div class="aviso info peq" style="margin-bottom:10px">Listón a <b>${h.toFixed(2)} m</b>. Toca <b>O</b> si lo supera, <b>X</b> si falla, <b>–</b> si pasa a la siguiente altura. ↶ deshace.</div>`;
+    let filas = v.inscritos.slice();
+    const puestos = new Map();
+    const puntos = new Map();
+    if (modoClasif) {
+      const cl = N.clasificarPrueba(v.inscritos, (a) => celdasDe(v, a.ref, p), 'altura', N.cfgPuntos(v.categoria));
+      filas = cl.map((f) => f.atleta);
+      cl.forEach((f) => (puestos.set(f.atleta, f.puesto), puntos.set(f.atleta, f.puntos)));
+    }
+    if (!filas.length) return html + '<div class="vacio">Primero añade a los niños.</div>';
+    html += filas
+      .map((a) => {
+        const cs = celdasDe(v, a.ref, p);
+        const info = N.infoAltura(cs);
+        const np = cs.some((c) => c.estado === 'no_presentado');
+        const celda = v.celdas.get(claveCelda(a.ref, p.cp_id, cm));
+        const d = celda && !celda.borrada ? celda.detalle || '' : '';
+        const termino = /[O-]$/.test(d) || d === 'XXX';
+        const bloqueado = np || info.eliminado || termino;
+        const slots = [0, 1, 2]
+          .map((k) => {
+            const ch = d[k] || '';
+            const col = ch === 'O' ? 'var(--verde)' : ch === 'X' ? 'var(--rojo)' : ch === '-' ? 'var(--suave)' : '#c9d2dd';
+            return `<span style="display:inline-flex;width:30px;height:30px;border-radius:8px;border:2px solid ${ch ? col : '#e1e6ec'};color:${col};font-weight:800;align-items:center;justify-content:center">${ch === '-' ? '–' : ch || '·'}</span>`;
+          })
+          .join('');
+        const estadoTxt = np
+          ? '<span class="etq rojo">No presentado</span>'
+          : info.eliminado
+            ? `<span class="etq rojo">Eliminado${info.mejor !== null ? ' · mejor ' + info.mejor.toFixed(2) : ''}</span>`
+            : info.mejor !== null
+              ? `<span class="etq verde">Mejor ${info.mejor.toFixed(2)}</span>`
+              : '';
+        const pend = cs.some((c) => c.pendiente) || a.pendiente;
+        const malo = cs.some((c) => c.conflicto || c.error);
+        const btn = (c, t, cl) => `<button class="btn ${cl}" data-alt="${esc(a.ref)}" data-c="${c}" style="min-height:44px;min-width:44px;padding:0 10px;font-size:18px" ${bloqueado && c !== 'U' ? 'disabled' : ''}>${t}</button>`;
+        return `<div class="juez-item" style="display:block;cursor:default">
+          <div class="fila"><span class="num">${modoClasif ? (puestos.get(a) ? puestos.get(a) + 'º' : '–') : v.inscritos.indexOf(a) + 1}</span>
+            <span class="crece"><span class="nom">${esc(nombreCompleto(a))}</span> ${estadoTxt}${modoClasif && puntos.get(a) != null ? ` <span class="etq">${puntos.get(a)} pts</span>` : ''}
+            ${info.alts.length ? `<br><span class="peq suave">${esc(N.textoAltura(cs))}</span>` : ''}</span>
+            <span class="icono-sync">${malo ? '❗' : pend ? '⏳' : cs.length ? '<span style="color:var(--verde)">✓</span>' : ''}</span></div>
+          <div class="fila" style="margin-top:8px;gap:6px"><span style="display:flex;gap:4px" class="crece">${slots}</span>
+            ${btn('O', 'O', 'ok')}${btn('X', 'X', 'peligro')}${btn('-', '–', '')}${btn('U', '↶', 'mini')}</div>
+          ${!cs.length ? `<div style="margin-top:6px"><button class="btn mini" data-np="${esc(a.ref)}">No presentado</button></div>` : np ? `<div style="margin-top:6px"><button class="btn mini" data-np="${esc(a.ref)}">Quitar «no presentado»</button></div>` : ''}
+        </div>`;
+      })
+      .join('');
+    return html;
+  }
+
+  function enlazarAlturaJuez(v, p) {
+    $$('[data-altura]').forEach((b) =>
+      b.addEventListener('click', () => {
+        LS.set('juez_alt_' + p.cp_id, Number(b.dataset.altura));
+        pintar();
+      })
+    );
+    $('#mas-altura').addEventListener('click', () => hojaNuevaAltura(v, p));
+    $$('[data-np]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const ref = b.dataset.np;
+        const ya = celdasDe(v, ref, p).some((c) => c.estado === 'no_presentado');
+        encolarMarca(s.competicion.id, catId, ref, p.cp_id, 0, ya ? null : { estado: 'no_presentado', valor: null, detalle: null });
+        pintar();
+      })
+    );
+    $$('[data-alt]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const v2 = vistaCatLocal(catId);
+        const p2 = v2.pruebas.find((x) => x.cp_id === p.cp_id);
+        const h = alturaActual(p2);
+        if (h === null) return;
+        const cm = Math.round(h * 100);
+        const ref = b.dataset.alt;
+        const celda = v2.celdas.get(claveCelda(ref, p.cp_id, cm));
+        const d = celda && !celda.borrada ? celda.detalle || '' : '';
+        const c = b.dataset.c;
+        let nd;
+        if (c === 'U') {
+          if (!d) return aviso('No hay nada que deshacer en esta altura');
+          nd = d.slice(0, -1);
+        } else {
+          if (/[O-]$/.test(d) || d === 'XXX') return aviso('Ya ha terminado en esta altura. Usa ↶ para corregir.');
+          const info = N.infoAltura(celdasDe(v2, ref, p2));
+          if (info.eliminado) return aviso('Este niño ya está eliminado (3 nulos seguidos).');
+          nd = d + c;
+          if (!N.RE_ALTURA.test(nd)) return aviso('Combinación no válida');
+          const superior = celdasDe(v2, ref, p2).some((x) => x.intento > cm && x.detalle);
+          if (superior) return aviso('Ya tiene saltos en una altura mayor. Revisa la altura elegida.');
+        }
+        const estado = !nd ? null : nd.includes('O') ? 'valida' : nd.endsWith('-') ? 'pasa' : nd === 'XXX' ? 'nulo' : 'en_curso';
+        encolarMarca(s.competicion.id, catId, ref, p.cp_id, cm, nd ? { estado, valor: h, detalle: nd } : null);
+        if (navigator.vibrate) try { navigator.vibrate(15); } catch {}
+        pintar();
+      })
+    );
+  }
+
+  function hojaNuevaAltura(v, p) {
+    const ultima = p.alturas.length ? p.alturas[p.alturas.length - 1] : null;
+    const suger = (x) => (ultima !== null ? (Math.round((ultima + x) * 100) / 100).toFixed(2) : null);
+    const h = abrirHoja(`<h3>Nueva altura del listón</h3>
+      <form id="fa"><label class="campo"><span>Altura en metros</span><input class="ent" name="h" inputmode="decimal" placeholder="${ultima !== null ? suger(0.05) : 'ej. 0.70'}" value="${ultima !== null ? suger(0.05) : ''}" style="font-size:24px;font-weight:700;text-align:center"></label>
+      ${ultima !== null ? `<div class="grid2" style="margin-bottom:12px">${[0.03, 0.05, 0.1].map((x) => `<button type="button" class="btn mini" data-sug="${suger(x)}">${suger(x)} (+${Math.round(x * 100)} cm)</button>`).join('')}</div>` : ''}
+      <div id="err"></div><button class="btn prim blq">Poner el listón a esta altura</button></form>`, pintar);
+    const f = $('#fa', h);
+    $$('[data-sug]', h).forEach((b) => b.addEventListener('click', () => (f.h.value = b.dataset.sug)));
+    setTimeout(() => f.h.select(), 260);
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const r = N.leerMarca(f.h.value, 'altura');
+      if (r.error || r.vacio || !(r.valor < 10)) return ($('#err', h).innerHTML = '<div class="aviso mal">Escribe la altura en metros, por ejemplo 0.85</div>');
+      const alt = Math.round(r.valor * 100) / 100;
+      if (!p.alturas.some((x) => Math.abs(x - alt) < 0.001)) encolarAlturas(s.competicion.id, catId, p.cp_id, [alt]);
+      LS.set('juez_alt_' + p.cp_id, alt);
+      cerrarHoja();
+    });
   }
 
   function iconoSync(x, hayAlgo = true) {
@@ -1422,7 +1676,14 @@ async function vistaJuezCategoria(catId, tabInicial) {
     let html = `<h3>${esc(nombreCompleto(a))}</h3>
       <p class="peq suave" style="margin:0 0 12px">${esc(p.nombre)} · ${p.medida === 'tiempo' ? 'tiempo (seg. o min:seg)' : 'metros'}${a.dorsal ? ' · #' + esc(a.dorsal) : ''}</p>
       <form id="fm" autocomplete="off">`;
+    let infoMejora = '';
+    if (p.intentos === 6) {
+      const cl = N.clasificarPrueba(v.inscritos, (x) => celdasDe(v, x.ref, p).filter((c) => c.intento <= 3), p.medida);
+      const f = cl.find((x) => x.atleta === a);
+      infoMejora = f && f.puesto && f.puesto <= 8 ? `<span class="etq verde">Entra en la mejora (${f.puesto}º tras 3 intentos)</span>` : `<span class="etq gris">Ahora mismo no está entre los 8 mejores</span>`;
+    }
     for (let i = 1; i <= p.intentos; i++) {
+      if (i === 4) html += `<div class="fila" style="margin:14px 0 8px"><b class="crece">Mejora</b>${infoMejora}</div>`;
       const c = actuales[i];
       const esNulo = c && c.estado === 'nulo';
       const val = c && c.estado === 'valida' ? N.fmtMarca(c.valor, p.medida, false) : '';
@@ -1663,9 +1924,9 @@ async function vistaAdminCompeticion(id) {
     ${d.categorias
       .map(
         (k, i) => `<div class="tarjeta">
-        <div class="fila"><div class="crece"><b>${esc(k.nombre)}</b> <span class="etq gris">${SEXO[k.sexo]}</span><div class="peq suave">${esc(anios(k)) || 'sin años'} · ${{ prueba: 'Podio por prueba', general: 'Clasificación general', ambas: 'Por prueba + general' }[k.clasificacion]}${k.clasificacion !== 'prueba' ? ' (' + (k.puntuacion_general === 'suma_puestos' ? 'suma de puestos' : 'puntos por puesto') + ')' : ''}</div></div>
+        <div class="fila"><div class="crece"><b>${esc(k.nombre)}</b> <span class="etq gris">${SEXO[k.sexo]}</span><div class="peq suave">${esc(anios(k)) || 'sin años'} · ${{ prueba: 'Podio por prueba', general: 'Clasificación general', ambas: 'Por prueba + general' }[k.clasificacion]}${k.puntuacion_general === 'puntos_club' ? ` · puntos ${k.puntos_max}→${k.puntos_min}` : k.clasificacion !== 'prueba' ? ' (' + (k.puntuacion_general === 'suma_puestos' ? 'suma de puestos' : 'puntos por puesto') + ')' : ''}</div></div>
           <div class="fila"><button class="btn mini" data-subir="${k.id}" ${i === 0 ? 'disabled' : ''}>↑</button><button class="btn mini" data-bajar="${k.id}" ${i === d.categorias.length - 1 ? 'disabled' : ''}>↓</button></div></div>
-        <div class="peq" style="margin:8px 0">${k.pruebas.map((p) => `<span class="etq" style="margin:2px">${esc(p.nombre)}${p.medida === 'metros' && p.intentos > 1 ? ' ·' + p.intentos + 'i' : ''}</span>`).join(' ') || '<i class="suave">Sin pruebas</i>'}</div>
+        <div class="peq" style="margin:8px 0">${k.pruebas.map((p) => `<span class="etq" style="margin:2px">${esc(p.nombre)}${p.medida === 'metros' && p.intentos === 6 ? ' · con mejora' : ''}</span>`).join(' ') || '<i class="suave">Sin pruebas</i>'}</div>
         <div class="fila"><button class="btn mini crece" data-editar-cat="${k.id}">Editar</button><button class="btn mini peligro" data-borrar-cat="${k.id}">Borrar</button></div></div>`
       )
       .join('')}
@@ -1815,31 +2076,39 @@ function hojaCategoria(compId, cat, catalogo, alGuardar) {
         <option value="prueba" ${cat && cat.clasificacion === 'prueba' ? 'selected' : ''}>Podio en cada prueba</option>
         <option value="general" ${cat && cat.clasificacion === 'general' ? 'selected' : ''}>Clasificación general (combinada)</option>
         <option value="ambas" ${cat && cat.clasificacion === 'ambas' ? 'selected' : ''}>Las dos cosas</option></select></label>
-      <label class="campo" id="campo-punt"><span>Cómo se suma la general</span><select class="ent" name="puntuacion_general">
+      <label class="campo"><span>Puntuación</span><select class="ent" name="puntuacion_general">
+        <option value="puntos_club" ${!cat || cat.puntuacion_general === 'puntos_club' ? 'selected' : ''}>Puntos del club (20 al 1º… mínimo 10)</option>
         <option value="suma_puestos" ${cat && cat.puntuacion_general === 'suma_puestos' ? 'selected' : ''}>Suma de puestos (gana quien menos suma)</option>
-        <option value="puntos_puesto" ${cat && cat.puntuacion_general === 'puntos_puesto' ? 'selected' : ''}>Puntos por puesto (gana quien más suma)</option></select></label>
+        <option value="puntos_puesto" ${cat && cat.puntuacion_general === 'puntos_puesto' ? 'selected' : ''}>Puntos según nº de participantes</option></select></label>
+      <div class="grid2" id="campo-puntos"><label class="campo"><span>Puntos al 1º</span><input class="ent" name="puntos_max" inputmode="numeric" value="${cat ? cat.puntos_max ?? 20 : 20}"></label>
+        <label class="campo"><span>Mínimo por prueba</span><input class="ent" name="puntos_min" inputmode="numeric" value="${cat ? cat.puntos_min ?? 10 : 10}"></label></div>
       <div class="separador"></div>
       <b>Pruebas</b>
       <div id="lista-pruebas" class="tabla-pruebas" style="margin:8px 0"></div>
       <div class="fila"><select class="ent crece" id="añadir-prueba"><option value="">＋ Añadir prueba…</option>
         <optgroup label="⏱️ Tiempo">${activos.filter((p) => p.medida === 'tiempo').map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join('')}</optgroup>
         <optgroup label="📏 Metros">${activos.filter((p) => p.medida === 'metros').map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join('')}</optgroup>
+        <optgroup label="📶 Altura con listón">${activos.filter((p) => p.medida === 'altura').map((p) => `<option value="${p.id}">${esc(p.nombre)}</option>`).join('')}</optgroup>
         <option value="nueva">✏️ Crear prueba nueva…</option></select></div>
       <div id="nueva-prueba" class="oculto" style="margin-top:10px"></div>
       <div id="err" style="margin-top:10px"></div>
       <button class="btn prim blq" style="margin-top:12px">Guardar categoría</button>
     </form>`);
   const f = $('#f', h);
-  const actualizarPunt = () => ($('#campo-punt', h).style.display = f.clasificacion.value === 'prueba' ? 'none' : '');
-  f.clasificacion.addEventListener('change', actualizarPunt);
+  const actualizarPunt = () => ($('#campo-puntos', h).style.display = f.puntuacion_general.value === 'puntos_club' ? '' : 'none');
+  f.puntuacion_general.addEventListener('change', actualizarPunt);
   actualizarPunt();
   const pintarLista = () => {
     $('#lista-pruebas', h).innerHTML = sel.length
       ? sel
           .map((s, i) => {
             const p = catalogo.find((x) => x.id === s.prueba_id);
-            return `<div class="pr"><span class="crece">${p.medida === 'tiempo' ? '⏱️' : '📏'} ${esc(p.nombre)}</span>
-          ${p.medida === 'metros' ? `<select class="ent" style="width:auto;min-height:38px;font-size:14px" data-int="${i}">${[1, 2, 3, 4, 5, 6].map((n) => `<option value="${n}" ${(s.intentos || p.intentos) === n ? 'selected' : ''}>${n} int.</option>`).join('')}</select>` : ''}
+            return `<div class="pr" style="flex-wrap:wrap"><span class="crece">${p.medida === 'tiempo' ? '⏱️' : p.medida === 'altura' ? '📶' : '📏'} ${esc(p.nombre)}</span>
+          ${
+            p.medida === 'metros'
+              ? `<select class="ent" style="width:auto;min-height:38px;font-size:14px" data-int="${i}"><option value="3" ${(s.intentos || 3) !== 6 ? 'selected' : ''}>3 intentos</option><option value="6" ${s.intentos === 6 ? 'selected' : ''}>Con mejora (6)</option></select>`
+              : `<span class="peq suave">${p.medida === 'altura' ? '3 por altura' : '1 intento'}</span>`
+          }
           <button type="button" class="btn mini" data-up="${i}" ${i === 0 ? 'disabled' : ''}>↑</button>
           <button type="button" class="btn mini peligro" data-quitar="${i}">✕</button></div>`;
           })
@@ -1849,7 +2118,7 @@ function hojaCategoria(compId, cat, catalogo, alGuardar) {
       x.addEventListener('change', () => {
         const s = sel[+x.dataset.int];
         const p = catalogo.find((y) => y.id === s.prueba_id);
-        s.intentos = +x.value === p.intentos ? null : +x.value;
+        s.intentos = +x.value === 6 ? 6 : null;
       })
     );
     $$('[data-up]', h).forEach((x) =>
@@ -1880,7 +2149,7 @@ function hojaCategoria(compId, cat, catalogo, alGuardar) {
         const o = document.createElement('option');
         o.value = nueva.id;
         o.textContent = nueva.nombre;
-        selP.querySelector(`optgroup[label^="${nueva.medida === 'tiempo' ? '⏱️' : '📏'}"]`).appendChild(o);
+        selP.querySelector(`optgroup[label^="${nueva.medida === 'tiempo' ? '⏱️' : nueva.medida === 'altura' ? '📶' : '📏'}"]`).appendChild(o);
         pintarLista();
       }
       return;
@@ -1888,6 +2157,8 @@ function hojaCategoria(compId, cat, catalogo, alGuardar) {
     if (sel.some((s) => s.prueba_id === +v)) return aviso('Esa prueba ya está añadida');
     sel.push({ prueba_id: +v, intentos: null });
     pintarLista();
+    const pr = catalogo.find((x) => x.id === +v);
+    if (pr && pr.medida === 'metros') aviso('¿Hay mejora en ' + pr.nombre + '? Elige «Con mejora (6)» si la hay', 3500);
   });
   function crearPruebaInline() {
     return new Promise((resolver) => {
@@ -1895,7 +2166,7 @@ function hojaCategoria(compId, cat, catalogo, alGuardar) {
       caja.classList.remove('oculto');
       caja.innerHTML = `<div class="tarjeta" style="background:var(--azul-claro)"><b>Prueba nueva</b>
         <label class="campo" style="margin-top:8px"><span>Nombre</span><input class="ent" id="np-nombre" maxlength="60" placeholder="Ej.: 50 m o Lanzamiento de vortex"></label>
-        <label class="campo"><span>Se mide en</span><select class="ent" id="np-medida"><option value="tiempo">⏱️ Tiempo (gana el más rápido)</option><option value="metros">📏 Metros (gana el que llega más lejos o más alto)</option></select></label>
+        <label class="campo"><span>Se mide en</span><select class="ent" id="np-medida"><option value="tiempo">⏱️ Tiempo (gana el más rápido)</option><option value="metros">📏 Metros con intentos (lanzamientos, longitud…)</option><option value="altura">📶 Altura con listón (alturas y 3 intentos por altura)</option></select></label>
         <div id="np-err"></div>
         <div class="grid2"><button type="button" class="btn" id="np-no">Cancelar</button><button type="button" class="btn prim" id="np-si">Crear y añadir</button></div></div>`;
       setTimeout(() => $('#np-nombre', h).focus(), 50);
@@ -1928,6 +2199,8 @@ function hojaCategoria(compId, cat, catalogo, alGuardar) {
       sexo: f.sexo.value,
       clasificacion: f.clasificacion.value,
       puntuacion_general: f.puntuacion_general.value,
+      puntos_max: f.puntos_max.value || 20,
+      puntos_min: f.puntos_min.value || 10,
       pruebas: sel,
     };
     try {
@@ -1971,28 +2244,30 @@ async function exportarCSV(id) {
     return aviso(x.message);
   }
   const { atletasDe, marcasDe } = prepararDatos(d);
-  const filas = [['Categoría', 'Clasificación', 'Puesto', 'Dorsal', 'Nombre', 'Apellidos', 'Año', 'Sexo', 'Marca', 'Intentos']];
+  const filas = [['Categoría', 'Clasificación', 'Puesto', 'Puntos', 'Dorsal', 'Nombre', 'Apellidos', 'Año', 'Sexo', 'Marca', 'Intentos']];
   const dec = (s) => String(s).replace('.', ',');
   for (const cat of d.categorias) {
     const atletas = atletasDe(cat.id);
     if (cat.clasificacion !== 'prueba' && cat.pruebas.length > 1) {
-      for (const f of N.clasificacionGeneral(atletas, cat.pruebas, marcasDe, cat.puntuacion_general))
-        filas.push([cat.nombre, 'General', f.puesto || '', f.atleta.dorsal || '', f.atleta.nombre, f.atleta.apellidos || '', f.atleta.anio_nacimiento || '', f.atleta.sexo || '', f.tiene ? f.total : '', f.detalle.map((x) => x.prueba.nombre + ': ' + x.puesto + 'º').join(' | ')]);
+      const cfgG = N.cfgPuntos(cat);
+      for (const f of N.clasificacionGeneral(atletas, cat.pruebas, marcasDe, cat.puntuacion_general, cfgG))
+        filas.push([cat.nombre, 'General', f.puesto || '', cfgG && f.tiene ? f.total : '', f.atleta.dorsal || '', f.atleta.nombre, f.atleta.apellidos || '', f.atleta.anio_nacimiento || '', f.atleta.sexo || '', f.tiene ? f.total : '', f.detalle.map((x) => x.prueba.nombre + ': ' + (x.real ? x.real + 'º' : '—') + (cfgG ? ' (' + x.puntos + ' pts)' : '')).join(' | ')]);
     }
     for (const p of cat.pruebas) {
-      for (const f of N.clasificarPrueba(atletas, (a) => marcasDe(a, p), p.medida)) {
+      for (const f of N.clasificarPrueba(atletas, (a) => marcasDe(a, p), p.medida, N.cfgPuntos(cat))) {
         const ms = marcasDe(f.atleta, p).slice().sort((a, b) => a.intento - b.intento);
         filas.push([
           cat.nombre,
           p.nombre,
           f.puesto || '',
+          f.puntos ?? '',
           f.atleta.dorsal || '',
           f.atleta.nombre,
           f.atleta.apellidos || '',
           f.atleta.anio_nacimiento || '',
           f.atleta.sexo || '',
           f.r.tipo === 'marca' ? dec(N.fmtMarca(f.r.valor, p.medida, false)) : f.r.tipo === 'pendiente' ? '' : N.TEXTO_TIPO[f.r.tipo],
-          ms.map((m) => (m.estado === 'valida' ? dec(N.fmtMarca(m.valor, p.medida, false)) : m.estado === 'nulo' ? 'X' : m.estado === 'no_presentado' ? 'NP' : 'DQ')).join(' | '),
+          p.medida === 'altura' ? N.textoAltura(ms) : ms.map((m) => (m.estado === 'valida' ? dec(N.fmtMarca(m.valor, p.medida, false)) : m.estado === 'nulo' ? 'X' : m.estado === 'no_presentado' ? 'NP' : 'DQ')).join(' | '),
         ]);
       }
     }
@@ -2024,27 +2299,25 @@ async function vistaAdminPruebas() {
     lista
       .filter((p) => p.medida === medida)
       .map(
-        (p) => `<div class="lista-item" style="cursor:default ${p.activa ? '' : ';opacity:.55'}"><div class="crece"><div class="nom">${esc(p.nombre)}</div><div class="peq suave">${p.intentos} intento(s) por defecto · usada ${p.usos} vez/veces${p.activa ? '' : ' · oculta'}</div></div>
+        (p) => `<div class="lista-item" style="cursor:default ${p.activa ? '' : ';opacity:.55'}"><div class="crece"><div class="nom">${esc(p.nombre)}</div><div class="peq suave">${p.medida === 'tiempo' ? '1 intento' : p.medida === 'altura' ? '3 intentos por altura' : '3 intentos (o 6 con mejora)'} · usada ${p.usos} vez/veces${p.activa ? '' : ' · oculta'}</div></div>
       <button class="btn mini" data-ed="${p.id}">Editar</button></div>`
       )
       .join('');
   app.innerHTML = `<button class="btn prim blq" id="nueva">＋ Crear prueba</button>
-    <p class="peq suave">Crea las pruebas que necesites (por ejemplo «Lanzamiento de pelota» o «Milla»). Solo hay que decir si se mide en tiempo o en metros.</p>
-    ${bloque('tiempo', '⏱️ Se miden en tiempo')}${bloque('metros', '📏 Se miden en metros')}`;
+    <p class="peq suave">Crea las pruebas que necesites (por ejemplo «Lanzamiento de pelota» o «Milla»). Solo hay que decir cómo se mide. Si hay mejora se decide al preparar cada competición.</p>
+    ${bloque('tiempo', '⏱️ Se miden en tiempo')}${bloque('metros', '📏 Se miden en metros (con intentos)')}${bloque('altura', '📶 Altura con listón')}`;
   const form = (p = {}) => `<form id="f">
       <label class="campo"><span>Nombre</span><input class="ent" name="nombre" required maxlength="60" value="${esc(p.nombre || '')}"></label>
-      ${p.id ? `<div class="peq suave" style="margin-bottom:12px">Se mide en: <b>${p.medida === 'tiempo' ? 'tiempo' : 'metros'}</b></div>` : `<label class="campo"><span>Se mide en</span><select class="ent" name="medida"><option value="tiempo">⏱️ Tiempo (gana el más rápido)</option><option value="metros">📏 Metros (gana el que llega más lejos o más alto)</option></select></label>`}
-      <label class="campo"><span>Intentos por defecto</span><select class="ent" name="intentos">${[1, 2, 3, 4, 5, 6].map((n) => `<option ${(p.intentos || 1) === n ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
+      ${p.id ? `<div class="peq suave" style="margin-bottom:12px">Se mide en: <b>${{ tiempo: 'tiempo', metros: 'metros con intentos', altura: 'altura con listón' }[p.medida]}</b></div>` : `<label class="campo"><span>Se mide en</span><select class="ent" name="medida"><option value="tiempo">⏱️ Tiempo (gana el más rápido, 1 intento)</option><option value="metros">📏 Metros con intentos (3, o 6 si hay mejora)</option><option value="altura">📶 Altura con listón (3 intentos por altura)</option></select></label>`}
       ${p.id ? `<label class="fila" style="margin-bottom:12px"><input type="checkbox" name="activa" ${p.activa ? 'checked' : ''} style="width:22px;height:22px"> Visible al crear categorías</label>` : ''}
       <div id="err"></div><button class="btn prim blq">Guardar</button></form>`;
   $('#nueva').addEventListener('click', () => {
     const h = abrirHoja('<h3>Nueva prueba</h3>' + form());
     const f = $('#f', h);
-    f.medida.addEventListener('change', () => (f.intentos.value = f.medida.value === 'metros' ? '3' : '1'));
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
-        await apiAdmin('pruebas', { method: 'POST', body: { nombre: f.nombre.value, medida: f.medida.value, intentos: +f.intentos.value } });
+        await apiAdmin('pruebas', { method: 'POST', body: { nombre: f.nombre.value, medida: f.medida.value } });
         cerrarHoja();
         vistaAdminPruebas();
       } catch (x) {
@@ -2060,7 +2333,7 @@ async function vistaAdminPruebas() {
         e.preventDefault();
         const f = e.target;
         try {
-          await apiAdmin('pruebas/' + p.id, { method: 'PUT', body: { nombre: f.nombre.value, intentos: +f.intentos.value, activa: f.activa.checked } });
+          await apiAdmin('pruebas/' + p.id, { method: 'PUT', body: { nombre: f.nombre.value, activa: f.activa.checked } });
           cerrarHoja();
           vistaAdminPruebas();
         } catch (x) {

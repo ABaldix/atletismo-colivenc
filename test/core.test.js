@@ -31,3 +31,15 @@ const md = (a, p) => G[p.cp_id + a.nombre] || [];
 t('general suma puestos', () => { const g = N.clasificacionGeneral(at3, pr.concat([{ cp_id: 9, medida: 'tiempo' }]), md, 'suma_puestos'); assert.deepEqual(g.map((f) => [f.atleta.nombre, f.total, f.puesto]), [['B', 3, 1], ['A', 4, 2], ['C', 5, 3], ['D', 8, null]]); assert.equal(g[0].detalle.length, 2); });
 t('general puntos', () => { const g = N.clasificacionGeneral(at3, pr, md, 'puntos_puesto'); assert.deepEqual(g.map((f) => [f.atleta.nombre, f.total, f.puesto]), [['B', 7, 1], ['A', 6, 2], ['C', 5, 3], ['D', 2, null]]); });
 console.log(ok, 'pruebas del núcleo OK');
+// Altura con listón
+const H = (pares) => pares.map(([v, d]) => ({ valor: v, detalle: d, estado: d.includes('O') ? 'valida' : 'en_curso' }));
+const alt = { A: H([[0.8, 'O'], [0.85, 'XO'], [0.9, 'XXX']]), B: H([[0.8, 'XO'], [0.85, 'O'], [0.9, 'XXX']]), C: H([[0.8, '-'], [0.85, 'XXO'], [0.9, 'XXX']]), D: H([[0.8, 'XXX']]), E: [] };
+t('altura: desempate por nulos', () => { const c = N.clasificarPrueba(at, (a) => alt[a.nombre], 'altura', { max: 20, min: 10 }); assert.deepEqual(c.map((f) => [f.atleta.nombre, f.puesto, f.puntos]), [['B', 1, 20], ['A', 2, 19], ['C', 3, 18], ['D', null, 10], ['E', null, 0]]); });
+t('altura: eliminación con nulos arrastrados', () => { const i = N.infoAltura(H([[0.8, 'X-'], [0.85, 'XX']])); assert.equal(i.eliminado, true); assert.equal(N.infoAltura(H([[0.8, 'X-'], [0.85, 'X']])).eliminado, false); });
+t('altura: empate total', () => { const c = N.clasificarPrueba(at.slice(0, 2), (a) => H([[0.8, 'O'], [0.85, 'XXX']]), 'altura'); assert.deepEqual(c.map((f) => f.puesto), [1, 1]); });
+t('regex altura', () => { for (const ok of ['O', 'XO', 'XXO', 'X', 'XX', 'XXX', '-', 'X-', 'XX-']) assert.ok(N.RE_ALTURA.test(ok), ok); for (const no of ['', 'OX', 'XXXO', 'XXX-', 'OO', '--']) assert.ok(!N.RE_ALTURA.test(no), no); });
+// Puntos 20→10
+t('puntos 20..10 y mínimo', () => { const muchos = Array.from({ length: 14 }, (_, i) => ({ nombre: 'n' + i, t: 10 + i })); const c = N.clasificarPrueba(muchos, (a) => [{ intento: 1, valor: a.t, estado: 'valida' }], 'tiempo', { max: 20, min: 10 }); assert.deepEqual(c.map((f) => f.puntos), [20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 10, 10, 10]); });
+t('puntos con empate', () => { const c = N.clasificarPrueba(at, (a) => M[a.nombre], 'tiempo', { max: 20, min: 10 }); assert.deepEqual(c.map((f) => f.puntos), [20, 19, 19, 0, 0]); });
+t('general puntos club', () => { const g = N.clasificacionGeneral(at3, pr, md, 'puntos_club', { max: 20, min: 10 }); assert.deepEqual(g.map((f) => [f.atleta.nombre, f.total, f.puesto]), [['B', 39, 1], ['A', 38, 2], ['C', 37, 3], ['D', 0, null]]); });
+console.log(ok, 'pruebas del núcleo OK (con altura y puntos)');

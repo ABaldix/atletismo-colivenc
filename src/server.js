@@ -61,6 +61,8 @@ async function sql(env, query, params = []) {
 }
 
 const uno = async (env, q, p) => (await sql(env, q, p))[0] || null;
+const leerAlturas = (txt) => (txt ? String(txt).split(',').map(Number).filter((x) => Number.isFinite(x)) : []);
+const RE_ALTURA = /^(X{0,2}O|X{1,3}|X{0,2}-)$/;
 
 // ---------------------------------------------------------------------
 //  Utilidades HTTP
@@ -168,7 +170,8 @@ async function categoriasDe(env, competicionId) {
   const pruebas = await sql(
     env,
     `SELECT cp.id AS cp_id, cp.categoria_id, cp.orden, p.id AS prueba_id, p.nombre, p.medida,
-            COALESCE(cp.intentos, p.intentos) AS intentos, cp.intentos AS intentos_propios
+            COALESCE(cp.intentos, p.intentos) AS intentos, cp.intentos AS intentos_propios,
+            array_to_string(cp.alturas, ',') AS alturas_txt
        FROM categoria_pruebas cp
        JOIN pruebas p ON p.id = cp.prueba_id
        JOIN categorias c ON c.id = cp.categoria_id
@@ -176,6 +179,10 @@ async function categoriasDe(env, competicionId) {
       ORDER BY cp.orden, cp.id`,
     [competicionId]
   );
+  for (const p of pruebas) {
+    p.alturas = leerAlturas(p.alturas_txt);
+    delete p.alturas_txt;
+  }
   for (const c of cats) c.pruebas = pruebas.filter((p) => p.categoria_id === c.id);
   return cats;
 }
@@ -215,7 +222,7 @@ async function datosCompeticion(env, id, completo) {
   }
   const marcas = await sql(
     env,
-    `SELECT m.inscripcion_id, m.categoria_prueba_id, m.intento, m.valor, m.estado
+    `SELECT m.inscripcion_id, m.categoria_prueba_id, m.intento, m.valor, m.estado, m.detalle
        FROM marcas m
        JOIN inscripciones i ON i.id = m.inscripcion_id
        JOIN categorias c ON c.id = i.categoria_id
@@ -276,7 +283,7 @@ async function guardarPruebasCategoria(env, categoriaId, pruebas) {
   });
   const actuales = await sql(
     env,
-    `SELECT cp.id, cp.prueba_id, p.nombre, p.intentos AS intentos_base,
+    `SELECT cp.id, cp.prueba_id, p.nombre, p.medida, p.intentos AS intentos_base,
             (SELECT count(*)::int FROM marcas m WHERE m.categoria_prueba_id = cp.id) AS n_marcas,
             (SELECT COALESCE(max(m.intento),0) FROM marcas m WHERE m.categoria_prueba_id = cp.id) AS max_intento
        FROM categoria_pruebas cp JOIN pruebas p ON p.id = cp.prueba_id
@@ -288,7 +295,7 @@ async function guardarPruebasCategoria(env, categoriaId, pruebas) {
     const nueva = limpias.find((l) => l.prueba_id === a.prueba_id);
     if (!nueva && a.n_marcas > 0)
       throw new HttpError(409, `No se puede quitar «${a.nombre}»: ya tiene ${a.n_marcas} marca(s) apuntada(s).`);
-    if (nueva) {
+    if (nueva && a.medida !== 'altura') {
       const efectivos = nueva.intentos || a.intentos_base;
       if (efectivos < a.max_intento)
         throw new HttpError(409, `«${a.nombre}» ya tiene marcas en el intento ${a.max_intento}; no se pueden bajar los intentos a ${efectivos}.`);
@@ -319,7 +326,9 @@ function datosCategoria(b) {
     anio_hasta: anioDesde !== null && anioHasta !== null ? Math.max(anioDesde, anioHasta) : anioHasta,
     sexo: opcion(b.sexo, ['masculino', 'femenino', 'mixto'], 'mixto'),
     clasificacion: opcion(b.clasificacion, ['prueba', 'general', 'ambas'], 'prueba'),
-    puntuacion_general: opcion(b.puntuacion_general, ['suma_puestos', 'puntos_puesto'], 'suma_puestos'),
+    puntuacion_general: opcion(b.puntuacion_general, ['puntos_club', 'suma_puestos', 'puntos_puesto'], 'puntos_club'),
+    puntos_max: entero(b.puntos_max, { min: 1, max: 1000, campo: 'puntos del 1º' }) ?? 20,
+    puntos_min: entero(b.puntos_min, { min: 0, max: 1000, campo: 'puntos mínimos' }) ?? 10,
   };
 }
 
@@ -350,9 +359,9 @@ async function apiAdmin(req, env, ruta) {
   if (ruta === 'pruebas' && metodo === 'POST') {
     const b = await cuerpo(req);
     const nombre = texto(b.nombre, 60, true, 'el nombre de la prueba');
-    const medida = opcion(b.medida, ['tiempo', 'metros'], null);
-    if (!medida) throw new HttpError(400, 'Elige si se mide en tiempo o en metros');
-    const intentos = entero(b.intentos, { min: 1, max: 10, campo: 'intentos' }) || (medida === 'metros' ? 3 : 1);
+    const medida = opcion(b.medida, ['tiempo', 'metros', 'altura'], null);
+    if (!medida) throw new HttpError(400, 'Elige cómo se mide: tiempo, metros o altura con listón');
+    const intentos = medida === 'tiempo' ? 1 : 3;
     try {
       return json(await uno(env, `INSERT INTO pruebas (nombre, medida, intentos) VALUES ($1,$2,$3::int) RETURNING *`, [nombre, medida, intentos]), 201);
     } catch (e) {
@@ -458,13 +467,13 @@ async function apiAdmin(req, env, ruta) {
     for (const c of cats) {
       const nc = await uno(
         env,
-        `INSERT INTO categorias (competicion_id, nombre, anio_desde, anio_hasta, sexo, clasificacion, puntuacion_general, orden)
-         VALUES ($1::int,$2,$3::int,$4::int,$5,$6,$7,$8::int) RETURNING id`,
-        [nueva.id, c.nombre, c.anio_desde, c.anio_hasta, c.sexo, c.clasificacion, c.puntuacion_general, c.orden]
+        `INSERT INTO categorias (competicion_id, nombre, anio_desde, anio_hasta, sexo, clasificacion, puntuacion_general, puntos_max, puntos_min, orden)
+         VALUES ($1::int,$2,$3::int,$4::int,$5,$6,$7,$8::int,$9::int,$10::int) RETURNING id`,
+        [nueva.id, c.nombre, c.anio_desde, c.anio_hasta, c.sexo, c.clasificacion, c.puntuacion_general, c.puntos_max, c.puntos_min, c.orden]
       );
       await sql(
         env,
-        `INSERT INTO categoria_pruebas (categoria_id, prueba_id, intentos, orden) SELECT $2::int, prueba_id, intentos, orden FROM categoria_pruebas WHERE categoria_id=$1::int`,
+        `INSERT INTO categoria_pruebas (categoria_id, prueba_id, intentos, orden, alturas) SELECT $2::int, prueba_id, intentos, orden, alturas FROM categoria_pruebas WHERE categoria_id=$1::int`,
         [c.id, nc.id]
       );
     }
@@ -482,9 +491,9 @@ async function apiAdmin(req, env, ruta) {
     const d = datosCategoria(b);
     const cat = await uno(
       env,
-      `INSERT INTO categorias (competicion_id, nombre, anio_desde, anio_hasta, sexo, clasificacion, puntuacion_general, orden)
-       VALUES ($1::int,$2,$3::int,$4::int,$5,$6,$7,(SELECT COALESCE(max(orden),0)+1 FROM categorias WHERE competicion_id=$1::int)) RETURNING id`,
-      [compId, d.nombre, d.anio_desde, d.anio_hasta, d.sexo, d.clasificacion, d.puntuacion_general]
+      `INSERT INTO categorias (competicion_id, nombre, anio_desde, anio_hasta, sexo, clasificacion, puntuacion_general, puntos_max, puntos_min, orden)
+       VALUES ($1::int,$2,$3::int,$4::int,$5,$6,$7,$8::int,$9::int,(SELECT COALESCE(max(orden),0)+1 FROM categorias WHERE competicion_id=$1::int)) RETURNING id`,
+      [compId, d.nombre, d.anio_desde, d.anio_hasta, d.sexo, d.clasificacion, d.puntuacion_general, d.puntos_max, d.puntos_min]
     );
     await guardarPruebasCategoria(env, cat.id, b.pruebas);
     return json(cat, 201);
@@ -498,8 +507,8 @@ async function apiAdmin(req, env, ruta) {
       await guardarPruebasCategoria(env, id, b.pruebas); // valida primero, puede lanzar 409
       await sql(
         env,
-        `UPDATE categorias SET nombre=$2, anio_desde=$3::int, anio_hasta=$4::int, sexo=$5, clasificacion=$6, puntuacion_general=$7 WHERE id=$1::int`,
-        [id, d.nombre, d.anio_desde, d.anio_hasta, d.sexo, d.clasificacion, d.puntuacion_general]
+        `UPDATE categorias SET nombre=$2, anio_desde=$3::int, anio_hasta=$4::int, sexo=$5, clasificacion=$6, puntuacion_general=$7, puntos_max=$8::int, puntos_min=$9::int WHERE id=$1::int`,
+        [id, d.nombre, d.anio_desde, d.anio_hasta, d.sexo, d.clasificacion, d.puntuacion_general, d.puntos_max, d.puntos_min]
       );
       return json({ ok: true });
     }
@@ -529,7 +538,7 @@ async function apiAdmin(req, env, ruta) {
     return json(
       await sql(
         env,
-        `SELECT h.registrado_en, h.operacion, h.intento, h.valor, h.estado, h.dispositivo, a.nombre, a.apellidos, p.nombre AS prueba, c.nombre AS categoria
+        `SELECT h.registrado_en, h.operacion, h.intento, h.valor, h.estado, h.detalle, h.dispositivo, a.nombre, a.apellidos, p.nombre AS prueba, c.nombre AS categoria
            FROM marcas_historial h
            JOIN inscripciones i ON i.id = h.inscripcion_id
            JOIN atletas a ON a.id = i.atleta_id
@@ -613,10 +622,15 @@ async function apiJuez(req, env, ruta) {
     const cat = await categoriaDelJuez(env, comp, Number(m[1]));
     const pruebas = await sql(
       env,
-      `SELECT cp.id AS cp_id, p.id AS prueba_id, p.nombre, p.medida, COALESCE(cp.intentos, p.intentos) AS intentos
+      `SELECT cp.id AS cp_id, p.id AS prueba_id, p.nombre, p.medida, COALESCE(cp.intentos, p.intentos) AS intentos,
+              array_to_string(cp.alturas, ',') AS alturas_txt
          FROM categoria_pruebas cp JOIN pruebas p ON p.id=cp.prueba_id WHERE cp.categoria_id=$1::int ORDER BY cp.orden, cp.id`,
       [cat.id]
     );
+    for (const p of pruebas) {
+      p.alturas = leerAlturas(p.alturas_txt);
+      delete p.alturas_txt;
+    }
     const inscritos = await sql(
       env,
       `SELECT i.id AS inscripcion_id, i.client_uuid, i.dorsal, a.id AS atleta_id, a.nombre, a.apellidos, a.anio_nacimiento, a.sexo
@@ -625,7 +639,7 @@ async function apiJuez(req, env, ruta) {
     );
     const marcas = await sql(
       env,
-      `SELECT m.inscripcion_id, m.categoria_prueba_id, m.intento, m.valor, m.estado, m.version, m.dispositivo
+      `SELECT m.inscripcion_id, m.categoria_prueba_id, m.intento, m.valor, m.estado, m.detalle, m.version, m.dispositivo
          FROM marcas m JOIN inscripciones i ON i.id=m.inscripcion_id WHERE i.categoria_id=$1::int`,
       [cat.id]
     );
@@ -765,20 +779,46 @@ async function apiJuez(req, env, ruta) {
     }
   }
 
+  if (ruta === 'alturas' && metodo === 'PUT') {
+    exigirAbierta(comp);
+    const b = await cuerpo(req);
+    const cpId = entero(b.categoria_prueba_id, { min: 1, campo: 'prueba', nulo: false });
+    const cp = await uno(
+      env,
+      `SELECT cp.id, p.medida, c.competicion_id FROM categoria_pruebas cp JOIN pruebas p ON p.id=cp.prueba_id JOIN categorias c ON c.id=cp.categoria_id WHERE cp.id=$1::int`,
+      [cpId]
+    );
+    if (!cp || cp.competicion_id !== comp.id) throw new HttpError(404, 'Prueba no encontrada en esta competición');
+    if (cp.medida !== 'altura') throw new HttpError(400, 'Esta prueba no es de altura');
+    const anadir = (Array.isArray(b.anadir) ? b.anadir : []).map(Number);
+    for (const h of anadir) if (!(h > 0 && h < 10)) throw new HttpError(400, 'Altura no válida');
+    if (anadir.length) {
+      await sql(
+        env,
+        `UPDATE categoria_pruebas SET alturas = (SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}') FROM unnest(alturas || $2::numeric(5,2)[]) x) WHERE id=$1::int`,
+        [cpId, '{' + anadir.map((h) => (Math.round(h * 100) / 100).toFixed(2)).join(',') + '}']
+      );
+    }
+    if (b.quitar !== undefined && b.quitar !== null) {
+      const h = Math.round(Number(b.quitar) * 100) / 100;
+      const n = await uno(env, `SELECT count(*)::int AS n FROM marcas WHERE categoria_prueba_id=$1::int AND intento=$2::int`, [cpId, Math.round(h * 100)]);
+      if (n.n > 0) throw new HttpError(409, `No se puede quitar ${h.toFixed(2)}: ya hay saltos apuntados en esa altura.`);
+      await sql(env, `UPDATE categoria_pruebas SET alturas = array_remove(alturas, $2::numeric(5,2)) WHERE id=$1::int`, [cpId, h.toFixed(2)]);
+    }
+    const r = await uno(env, `SELECT array_to_string(alturas, ',') AS t FROM categoria_pruebas WHERE id=$1::int`, [cpId]);
+    return json({ ok: true, alturas: leerAlturas(r.t) });
+  }
+
   if (ruta === 'marca' && metodo === 'PUT') {
     exigirAbierta(comp);
     const b = await cuerpo(req);
     const cpId = entero(b.categoria_prueba_id, { min: 1, campo: 'prueba', nulo: false });
-    const intento = entero(b.intento, { min: 1, max: 10, campo: 'intento', nulo: false });
+    let intento = entero(b.intento, { min: 0, max: 1000, campo: 'intento', nulo: false });
     const version = entero(b.version, { min: 0, campo: 'versión', nulo: false });
     const borrar = !!b.borrar;
-    const estado = borrar ? null : opcion(b.estado, ['valida', 'nulo', 'no_presentado', 'descalificado'], 'valida');
+    let estado = borrar ? null : opcion(b.estado, ['valida', 'nulo', 'no_presentado', 'descalificado', 'pasa', 'en_curso'], 'valida');
     let valor = null;
-    if (!borrar && estado === 'valida') {
-      valor = Number(b.valor);
-      if (!Number.isFinite(valor) || valor <= 0 || valor >= 100000) throw new HttpError(400, 'Marca no válida');
-      valor = Math.round(valor * 1000) / 1000;
-    }
+    let detalle = null;
     const dispositivo = texto(b.dispositivo, 60);
 
     // Resolver la inscripción (por id o por el identificador del móvil) y comprobar que todo encaja
@@ -791,7 +831,7 @@ async function apiJuez(req, env, ruta) {
     }
     const chk = await uno(
       env,
-      `SELECT i.id, c.competicion_id, COALESCE(cp.intentos, p.intentos) AS intentos
+      `SELECT i.id, c.competicion_id, COALESCE(cp.intentos, p.intentos) AS intentos, p.medida
          FROM inscripciones i
          JOIN categorias c ON c.id = i.categoria_id
          JOIN categoria_pruebas cp ON cp.categoria_id = i.categoria_id AND cp.id = $2::int
@@ -800,11 +840,34 @@ async function apiJuez(req, env, ruta) {
       [insId, cpId]
     );
     if (!chk || chk.competicion_id !== comp.id) throw new HttpError(400, 'Ese niño no está en la categoría de esta prueba');
-    if (intento > chk.intentos) throw new HttpError(400, `Esta prueba solo tiene ${chk.intentos} intento(s)`);
+    if (chk.medida === 'altura') {
+      // intento = altura en centímetros · detalle = O, XO, XXO, X, XX, XXX, -, X-, XX-
+      if (!borrar) {
+        if (estado === 'no_presentado' || estado === 'descalificado') {
+          if (intento !== 0) throw new HttpError(400, 'No presentado/descalificado va sin altura');
+        } else {
+          detalle = String(b.detalle || '').toUpperCase();
+          if (!RE_ALTURA.test(detalle)) throw new HttpError(400, 'Intentos de altura no válidos');
+          valor = Math.round(Number(b.valor) * 100) / 100;
+          if (!(valor > 0 && valor < 10)) throw new HttpError(400, 'Altura no válida');
+          if (intento !== Math.round(valor * 100)) throw new HttpError(400, 'La altura no coincide');
+          estado = detalle.includes('O') ? 'valida' : detalle.endsWith('-') ? 'pasa' : detalle === 'XXX' ? 'nulo' : 'en_curso';
+        }
+      }
+    } else {
+      if (intento < 1 || intento > chk.intentos) throw new HttpError(400, `Esta prueba solo tiene ${chk.intentos} intento(s)`);
+      if (!borrar && !['valida', 'nulo', 'no_presentado', 'descalificado'].includes(estado)) throw new HttpError(400, 'Estado no válido');
+      if (!borrar && estado === 'valida') {
+        valor = Number(b.valor);
+        if (!Number.isFinite(valor) || valor <= 0 || valor >= 100000) throw new HttpError(400, 'Marca no válida');
+        valor = Math.round(valor * 1000) / 1000;
+      }
+    }
 
-    const COLS = `inscripcion_id, categoria_prueba_id, intento, valor, estado, version, dispositivo, to_char(actualizado_en,'HH24:MI:SS') AS hora`;
+    const COLS = `inscripcion_id, categoria_prueba_id, intento, valor, estado, detalle, version, dispositivo, to_char(actualizado_en,'HH24:MI:SS') AS hora`;
     const actual = () => uno(env, `SELECT ${COLS} FROM marcas WHERE inscripcion_id=$1::int AND categoria_prueba_id=$2::int AND intento=$3::int`, [insId, cpId, intento]);
-    const igual = (f) => f && f.estado === estado && (f.valor === null ? valor === null : Math.abs(Number(f.valor) - valor) < 0.0005);
+    const igual = (f) =>
+      f && f.estado === estado && (f.detalle || null) === detalle && (f.valor === null ? valor === null : valor !== null && Math.abs(Number(f.valor) - valor) < 0.0005);
     const conflicto = (f) => json({ conflicto: true, actual: f, inscripcion_id: insId }, 409);
 
     if (borrar) {
@@ -822,20 +885,20 @@ async function apiJuez(req, env, ruta) {
     if (version === 0) {
       const r = await uno(
         env,
-        `INSERT INTO marcas (inscripcion_id, categoria_prueba_id, intento, valor, estado, dispositivo)
-         VALUES ($1::int,$2::int,$3::int,$4::numeric,$5,$6)
+        `INSERT INTO marcas (inscripcion_id, categoria_prueba_id, intento, valor, estado, dispositivo, detalle)
+         VALUES ($1::int,$2::int,$3::int,$4::numeric,$5,$6,$7)
          ON CONFLICT (inscripcion_id, categoria_prueba_id, intento) DO NOTHING
          RETURNING ${COLS}`,
-        [insId, cpId, intento, valor, estado, dispositivo]
+        [insId, cpId, intento, valor, estado, dispositivo, detalle]
       );
       if (r) return json({ ok: true, marca: r, inscripcion_id: insId });
     } else {
       const r = await uno(
         env,
-        `UPDATE marcas SET valor=$4::numeric, estado=$5, dispositivo=$6, version=version+1, actualizado_en=now()
+        `UPDATE marcas SET valor=$4::numeric, estado=$5, dispositivo=$6, detalle=$8, version=version+1, actualizado_en=now()
           WHERE inscripcion_id=$1::int AND categoria_prueba_id=$2::int AND intento=$3::int AND version=$7::int
           RETURNING ${COLS}`,
-        [insId, cpId, intento, valor, estado, dispositivo, version]
+        [insId, cpId, intento, valor, estado, dispositivo, version, detalle]
       );
       if (r) return json({ ok: true, marca: r, inscripcion_id: insId });
     }

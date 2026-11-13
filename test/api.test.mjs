@@ -1,7 +1,7 @@
 import assert from 'assert/strict';
 import { pool, env, cargarWorker } from './entorno.mjs';
 import { execSync } from 'child_process';
-execSync('psql -q -h /tmp -p 5433 -U postgres -f test/schema.sql 2>/dev/null');
+execSync('psql -q -h /tmp -p 5433 -U postgres -f test/schema.sql -f migraciones/002-altura-y-puntos.sql 2>/dev/null');
 const W = await cargarWorker();
 let ok = 0;
 const t = async (nombre, fn) => { try { await fn(); ok++; console.log('  ✓', nombre); } catch (e) { console.log('  ✗', nombre, '\n    ', e.message); process.exitCode = 1; } };
@@ -110,12 +110,39 @@ await t('60 marcas en paralelo en casillas distintas -> todas guardadas', async 
   const ins = (await req('GET', '/api/juez/categoria/' + pre, null, J)).d.inscritos;
   const ops = [];
   for (const i of ins) for (const intento of [1, 2, 3]) for (let k = 0; k < 1; k++) ops.push(marca({ inscripcion_id: i.inscripcion_id, categoria_prueba_id: cpPelota, intento, version: 0, valor: 5 + intento + i.inscripcion_id / 10, estado: 'valida' }));
-  for (const i of ins) ops.push(marca({ inscripcion_id: i.inscripcion_id, categoria_prueba_id: cpAltura, intento: 1, version: 0, valor: 0.8 + i.inscripcion_id / 100, estado: 'valida' }));
+  for (const i of ins) ops.push(marca({ inscripcion_id: i.inscripcion_id, categoria_prueba_id: cpAltura, intento: 80, version: 0, valor: 0.8, detalle: 'XO' }));
   const rs = await Promise.all(ops);
   assert.ok(rs.every((r) => r.s === 200), JSON.stringify(rs.find((r) => r.s !== 200)));
   const n = await pool.query('select count(*)::int n from marcas where categoria_prueba_id = any($1)', [[cpPelota, cpAltura]]); assert.equal(n.rows[0].n, ins.length * 4);
 });
-await t('intento fuera de rango -> 400', async () => assert.equal((await marca({ inscripcion_id: insLucia.inscripcion_id, categoria_prueba_id: cpAltura, intento: 2, version: 0, valor: 1, estado: 'valida' })).s, 400));
+await t('intento fuera de rango -> 400', async () => assert.equal((await marca({ inscripcion_id: insLucia.inscripcion_id, categoria_prueba_id: cpPelota, intento: 4, version: 0, valor: 1, estado: 'valida' })).s, 400));
+await t('altura: el servidor deduce el estado', async () => {
+  let r = await marca({ inscripcion_id: insLucia.inscripcion_id, categoria_prueba_id: cpAltura, intento: 85, version: 0, valor: 0.85, detalle: 'X', estado: 'valida' });
+  assert.equal(r.s, 200, JSON.stringify(r.d)); assert.equal(r.d.marca.estado, 'en_curso'); assert.equal(r.d.marca.detalle, 'X');
+  r = await marca({ inscripcion_id: insLucia.inscripcion_id, categoria_prueba_id: cpAltura, intento: 85, version: 1, valor: 0.85, detalle: 'XX' }); assert.equal(r.d.marca.estado, 'en_curso');
+  r = await marca({ inscripcion_id: insLucia.inscripcion_id, categoria_prueba_id: cpAltura, intento: 85, version: 2, valor: 0.85, detalle: 'XXO' }); assert.equal(r.d.marca.estado, 'valida'); assert.equal(r.d.marca.version, 3);
+  r = await marca({ inscripcion_id: insPablo.inscripcion_id, categoria_prueba_id: cpAltura, intento: 85, version: 0, valor: 0.85, detalle: 'X-' }); assert.equal(r.d.marca.estado, 'pasa');
+  r = await marca({ inscripcion_id: insPablo.inscripcion_id, categoria_prueba_id: cpAltura, intento: 90, version: 0, valor: 0.9, detalle: 'XX' }); assert.equal(r.d.marca.estado, 'en_curso');
+});
+await t('altura: datos imposibles -> 400', async () => {
+  assert.equal((await marca({ inscripcion_id: insLucia.inscripcion_id, categoria_prueba_id: cpAltura, intento: 95, version: 0, valor: 0.95, detalle: 'OX' })).s, 400);
+  assert.equal((await marca({ inscripcion_id: insLucia.inscripcion_id, categoria_prueba_id: cpAltura, intento: 95, version: 0, valor: 0.95, detalle: 'XXXX' })).s, 400);
+  assert.equal((await marca({ inscripcion_id: insLucia.inscripcion_id, categoria_prueba_id: cpAltura, intento: 96, version: 0, valor: 0.95, detalle: 'O' })).s, 400);
+  assert.equal((await marca({ inscripcion_id: insLucia.inscripcion_id, categoria_prueba_id: cpAltura, intento: 95, version: 0, valor: 0.95, estado: 'nulo' })).s, 400);
+});
+await t('altura: no presentado (intento 0)', async () => { const ana = (await req('GET', '/api/juez/categoria/' + pre, null, J)).d.inscritos.find((x) => x.nombre === 'Ana'); const r = await marca({ inscripcion_id: ana.inscripcion_id, categoria_prueba_id: cpAltura, intento: 0, version: 0, estado: 'no_presentado' }); assert.equal(r.s, 200, JSON.stringify(r.d)); });
+await t('alturas del listón: añadir (sin duplicar) y quitar', async () => {
+  let r = await req('PUT', '/api/juez/alturas', { categoria_prueba_id: cpAltura, anadir: [0.8, 0.85] }, J); assert.deepEqual(r.d.alturas, [0.8, 0.85]);
+  r = await req('PUT', '/api/juez/alturas', { categoria_prueba_id: cpAltura, anadir: [0.85, 0.9, 1.0] }, J2); assert.deepEqual(r.d.alturas, [0.8, 0.85, 0.9, 1]);
+  r = await req('PUT', '/api/juez/alturas', { categoria_prueba_id: cpAltura, quitar: 0.85 }, J); assert.equal(r.s, 409);
+  r = await req('PUT', '/api/juez/alturas', { categoria_prueba_id: cpAltura, quitar: 1.0 }, J); assert.deepEqual(r.d.alturas, [0.8, 0.85, 0.9]);
+  assert.equal((await req('PUT', '/api/juez/alturas', { categoria_prueba_id: cpPelota, anadir: [1] }, J)).s, 400);
+  assert.equal((await req('PUT', '/api/juez/alturas', { categoria_prueba_id: cpAltura, anadir: [1] }, Jotra)).s, 404);
+  const c = await req('GET', '/api/juez/categoria/' + pre, null, J); assert.deepEqual(c.d.pruebas.find((p) => p.cp_id === cpAltura).alturas, [0.8, 0.85, 0.9]);
+  const pub = await req('GET', '/api/publico/competicion/' + comp); assert.deepEqual(pub.d.categorias[0].pruebas.find((p) => p.cp_id === cpAltura).alturas, [0.8, 0.85, 0.9]); assert.ok(pub.d.marcas.some((m) => m.detalle === 'XXO'));
+});
+await t('categoría con puntos del club por defecto', async () => { const c = (await req('GET', '/api/admin/competiciones/' + comp, null, A)).d.categorias[0]; assert.equal(c.puntuacion_general, 'puntos_club'); assert.equal(c.puntos_max, 20); assert.equal(c.puntos_min, 10); });
+await t('crear prueba de altura', async () => { const r = await req('POST', '/api/admin/pruebas', { nombre: 'Altura escolar', medida: 'altura' }, A); assert.equal(r.s, 201); assert.equal(r.d.intentos, 3); });
 await t('marca negativa -> 400', async () => assert.equal((await marca({ inscripcion_id: insLucia.inscripcion_id, categoria_prueba_id: cpVallas, intento: 1, version: 2, valor: -3, estado: 'valida' })).s, 400));
 await t('prueba de otra categoría -> 400', async () => { const cpBenj = (await req('GET', '/api/juez/categoria/' + cats['Benjamín'], null, J)).d.pruebas[0].cp_id; assert.equal((await marca({ inscripcion_id: insPablo.inscripcion_id, categoria_prueba_id: cpBenj, intento: 1, version: 0, valor: 9, estado: 'valida' })).s, 400); });
 await t('juez de otra competición no puede escribir marcas aquí', async () => assert.equal((await marca({ inscripcion_id: insLucia.inscripcion_id, categoria_prueba_id: cpAltura, intento: 1, version: 1, valor: 2, estado: 'valida' }, Jotra)).s, 400));
