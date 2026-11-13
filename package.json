@@ -1,0 +1,16 @@
+{
+  "name": "atletismo-colivenc",
+  "version": "1.0.0",
+  "description": "Resultados de atletismo · C.E. Colivenc",
+  "directories": {
+    "test": "test"
+  },
+  "scripts": {
+    "build": "node build.js",
+    "test": "node test/core.test.js && node test/api.test.mjs"
+  },
+  "private": true,
+  "devDependencies": {
+    "pg": "^8.23.1"
+  }
+}

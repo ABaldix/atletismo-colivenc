@@ -1,0 +1,4 @@
+node_modules/
+test/_worker.mjs
+test/capturas/
+.wrangler/

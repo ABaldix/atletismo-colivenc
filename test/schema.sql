@@ -1,0 +1,22 @@
+DROP SCHEMA public CASCADE; CREATE SCHEMA public;
+CREATE TABLE pruebas (id SERIAL PRIMARY KEY, nombre TEXT NOT NULL UNIQUE, medida TEXT NOT NULL CHECK (medida IN ('tiempo','metros')), intentos INT NOT NULL DEFAULT 1 CHECK (intentos BETWEEN 1 AND 10), activa BOOLEAN NOT NULL DEFAULT TRUE, creado_en TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE competiciones (id SERIAL PRIMARY KEY, nombre TEXT NOT NULL, fecha DATE NOT NULL, hora TIME, lugar TEXT, codigo_juez TEXT NOT NULL, estado TEXT NOT NULL DEFAULT 'preparacion' CHECK (estado IN ('preparacion','en_curso','finalizada')), creado_en TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE categorias (id SERIAL PRIMARY KEY, competicion_id INT NOT NULL REFERENCES competiciones(id) ON DELETE CASCADE, nombre TEXT NOT NULL, anio_desde INT, anio_hasta INT, sexo TEXT NOT NULL DEFAULT 'mixto' CHECK (sexo IN ('masculino','femenino','mixto')), clasificacion TEXT NOT NULL DEFAULT 'prueba' CHECK (clasificacion IN ('prueba','general','ambas')), puntuacion_general TEXT NOT NULL DEFAULT 'suma_puestos' CHECK (puntuacion_general IN ('suma_puestos','puntos_puesto')), orden INT NOT NULL DEFAULT 0);
+CREATE TABLE categoria_pruebas (id SERIAL PRIMARY KEY, categoria_id INT NOT NULL REFERENCES categorias(id) ON DELETE CASCADE, prueba_id INT NOT NULL REFERENCES pruebas(id), intentos INT CHECK (intentos BETWEEN 1 AND 10), orden INT NOT NULL DEFAULT 0, UNIQUE (categoria_id, prueba_id));
+CREATE TABLE atletas (id SERIAL PRIMARY KEY, nombre TEXT NOT NULL, apellidos TEXT, anio_nacimiento INT, sexo TEXT CHECK (sexo IN ('masculino','femenino')), club TEXT DEFAULT 'Centre Esportiu Colivenc', creado_en TIMESTAMPTZ NOT NULL DEFAULT now(), client_uuid UUID UNIQUE);
+CREATE TABLE inscripciones (id SERIAL PRIMARY KEY, categoria_id INT NOT NULL REFERENCES categorias(id) ON DELETE CASCADE, atleta_id INT NOT NULL REFERENCES atletas(id) ON DELETE CASCADE, dorsal TEXT, UNIQUE (categoria_id, atleta_id), client_uuid UUID UNIQUE, creado_en TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE TABLE marcas (id SERIAL PRIMARY KEY, inscripcion_id INT NOT NULL REFERENCES inscripciones(id) ON DELETE CASCADE, categoria_prueba_id INT NOT NULL REFERENCES categoria_pruebas(id) ON DELETE CASCADE, intento INT NOT NULL DEFAULT 1, valor NUMERIC(10,3), estado TEXT NOT NULL DEFAULT 'valida' CHECK (estado IN ('valida','nulo','no_presentado','descalificado')), actualizado_en TIMESTAMPTZ NOT NULL DEFAULT now(), UNIQUE (inscripcion_id, categoria_prueba_id, intento), version INT NOT NULL DEFAULT 1, dispositivo TEXT);
+CREATE INDEX idx_marcas_cp ON marcas(categoria_prueba_id); CREATE INDEX idx_insc_cat ON inscripciones(categoria_id); CREATE INDEX idx_cat_comp ON categorias(competicion_id);
+CREATE TABLE marcas_historial (id BIGSERIAL PRIMARY KEY, marca_id INT, inscripcion_id INT, categoria_prueba_id INT, intento INT, valor NUMERIC(10,3), estado TEXT, version INT, dispositivo TEXT, operacion TEXT NOT NULL, registrado_en TIMESTAMPTZ NOT NULL DEFAULT now());
+CREATE OR REPLACE FUNCTION registrar_historial_marca() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    INSERT INTO marcas_historial (marca_id, inscripcion_id, categoria_prueba_id, intento, valor, estado, version, dispositivo, operacion) VALUES (OLD.id, OLD.inscripcion_id, OLD.categoria_prueba_id, OLD.intento, OLD.valor, OLD.estado, OLD.version, OLD.dispositivo, 'borrado');
+    RETURN OLD;
+  END IF;
+  INSERT INTO marcas_historial (marca_id, inscripcion_id, categoria_prueba_id, intento, valor, estado, version, dispositivo, operacion) VALUES (NEW.id, NEW.inscripcion_id, NEW.categoria_prueba_id, NEW.intento, NEW.valor, NEW.estado, NEW.version, NEW.dispositivo, lower(TG_OP));
+  RETURN NEW;
+END; $$ LANGUAGE plpgsql;
+CREATE TRIGGER trg_historial_marcas AFTER INSERT OR UPDATE OR DELETE ON marcas FOR EACH ROW EXECUTE FUNCTION registrar_historial_marca();
+INSERT INTO pruebas (nombre, medida, intentos) VALUES ('60 m','tiempo',1),('500 m','tiempo',1),('60 m vallas','tiempo',1),('Milla','tiempo',1),('Longitud','metros',3),('Triple salto','metros',3),('Altura','metros',1),('Peso','metros',3),('Disco','metros',3),('Jabalina','metros',3),('Lanzamiento de pelota','metros',3);
+CREATE UNIQUE INDEX atletas_identidad ON atletas ((translate(lower(nombre),'áéíóúàèìòùäëïöüâêîôûñç','aeiouaeiouaeiouaeiounc')), (translate(lower(COALESCE(apellidos,'')),'áéíóúàèìòùäëïöüâêîôûñç','aeiouaeiouaeiouaeiounc')), (COALESCE(anio_nacimiento,0)));

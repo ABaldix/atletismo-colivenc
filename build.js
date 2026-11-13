@@ -1,0 +1,10 @@
+const fs = require('fs');
+const version = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12);
+const core = fs.readFileSync('src/core.js', 'utf8');
+const app = fs.readFileSync('src/app.js', 'utf8');
+let html = fs.readFileSync('src/app.html', 'utf8').replace('/* __APP_JS__ */', () => core + '\n' + app);
+if (/<\/script/i.test(core + app)) throw new Error('</script dentro del JS');
+const server = fs.readFileSync('src/server.js', 'utf8').replace('/* __APP_HTML__ */', () => `const APP_VERSION = ${JSON.stringify(version)};\nconst APP_HTML = ${JSON.stringify(html)};\n`);
+fs.writeFileSync('dist/worker.js', server);
+fs.writeFileSync('dist/app.html', html);
+console.log('OK', version, (server.length / 1024).toFixed(1) + ' KB');
