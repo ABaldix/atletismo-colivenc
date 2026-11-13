@@ -2,6 +2,9 @@ name = "atletismo"
 main = "dist/worker.js"
 compatibility_date = "2026-11-01"
 
+# No borrar las variables puestas a mano en Cloudflare al publicar
+keep_vars = true
+
 # Secretos (se configuran en Cloudflare, nunca aquí):
 #   NEON_URL        -> cadena de conexión de Neon (proyecto atletismo-db)
 #   ADMIN_PASSWORD  -> contraseña del panel de administración

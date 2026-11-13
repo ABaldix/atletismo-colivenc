@@ -201,6 +201,11 @@ await t('página, manifest, sw, icono', async () => {
   for (const p of ['/', '/manifest.webmanifest', '/sw.js', '/icono.svg', '/robots.txt']) { const r = await W.fetch(new Request('https://x.dev' + p), env); assert.equal(r.status, 200, p); }
   const h = await (await W.fetch(new Request('https://x.dev/'), env)).text(); assert.ok(h.includes('Centre Esportiu Colivenc'));
 });
-await t('sin ADMIN_PASSWORD -> error claro', async () => { const r = await W.fetch(new Request('https://x.dev/api/admin/login', { method: 'POST', body: '{"password":"a"}' }), { __sql: env.__sql }); assert.equal(r.status, 500); assert.match((await r.json()).error, /ADMIN_PASSWORD/); });
+await t('sin ADMIN_PASSWORD: admin da error claro y los jueces siguen entrando', async () => {
+  const env2 = { __sql: env.__sql, NEON_URL: 'postgres://u:p@h/db' };
+  const r = await W.fetch(new Request('https://x.dev/api/admin/login', { method: 'POST', body: '{"password":"a"}' }), env2); assert.equal(r.status, 503); assert.match((await r.json()).error, /ADMIN_PASSWORD/);
+  const j = await W.fetch(new Request('https://x.dev/api/juez/login', { method: 'POST', body: '{"codigo":"ONIL2026"}' }), env2); assert.equal(j.status, 200);
+});
+await t('cambiar la contraseña de admin invalida sesiones de admin', async () => { const r = await W.fetch(new Request('https://x.dev/api/admin/competiciones', { headers: { Authorization: 'Bearer ' + A } }), { ...env, ADMIN_PASSWORD: 'otra' }); assert.equal(r.status, 401); });
 console.log(`\n${ok} pruebas OK`);
 await pool.end();

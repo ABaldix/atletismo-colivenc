@@ -407,7 +407,9 @@ async function api(ruta, { method = 'GET', body, token } = {}) {
     const err = new Error(data.error || `Error ${res.status}`);
     err.status = res.status;
     err.data = data;
-    if (res.status >= 500 || res.status === 408 || res.status === 429) err.red = true;
+    // Errores del servidor: se reintentan, pero NO se presentan como «sin conexión»
+    if (res.status >= 500 || res.status === 408 || res.status === 429) err.reintentable = true;
+    if ([502, 504, 408, 522, 524].includes(res.status)) err.red = true;
     throw err;
   }
   return data;
@@ -943,7 +945,7 @@ async function procesarCola() {
         }
         generacion++;
       } catch (e) {
-        if (e.red) {
+        if (e.red || e.reintentable) {
           reintentoT = setTimeout(procesarCola, 5000);
           break;
         }
@@ -1290,7 +1292,8 @@ async function vistaJuezCategoria(catId, tabInicial) {
       } else if (e.status === 404) {
         app.innerHTML = `<div class="aviso mal">${esc(e.message)}</div>`;
         return;
-      } else sinRed = true;
+      } else if (e.red) sinRed = true;
+      else aviso('⚠️ ' + e.message, 5000);
     }
     if (!hojaAbierta()) pintar();
   };

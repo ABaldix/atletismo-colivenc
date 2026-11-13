@@ -122,9 +122,17 @@ const b64url = (buf) =>
 const b64urlTexto = (s) => b64url(new TextEncoder().encode(s));
 const desdeB64url = (s) => new TextDecoder().decode(Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0)));
 
+// La firma de las sesiones no depende de la contraseña de admin: así los jueces
+// pueden entrar aunque esa contraseña falte o se cambie.
 async function clave(env) {
-  if (!env.ADMIN_PASSWORD) throw new HttpError(500, 'Falta el secreto ADMIN_PASSWORD en el Worker');
-  return crypto.subtle.importKey('raw', new TextEncoder().encode('atletismo:' + env.ADMIN_PASSWORD), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+  const base = env.SESSION_SECRET || env.NEON_URL || env.DATABASE_URL || env.ADMIN_PASSWORD;
+  if (!base) throw new HttpError(500, 'El Worker no está configurado (falta NEON_URL)');
+  return crypto.subtle.importKey('raw', new TextEncoder().encode('atletismo-sesion:' + base), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+}
+
+async function huellaAdmin(env) {
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('admin:' + (env.ADMIN_PASSWORD || '')));
+  return b64url(h).slice(0, 12);
 }
 
 async function firmar(env, payload) {
@@ -151,6 +159,7 @@ async function sesion(req, env, rol) {
   const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
   const s = await verificar(env, token);
   if (!s || (rol && s.r !== rol)) throw new HttpError(401, 'Sesión caducada. Vuelve a entrar.');
+  if (s.r === 'admin' && (!env.ADMIN_PASSWORD || s.h !== (await huellaAdmin(env)))) throw new HttpError(401, 'Sesión caducada. Vuelve a entrar.');
   return s;
 }
 
@@ -338,9 +347,10 @@ async function apiAdmin(req, env, ruta) {
   if (ruta === 'login' && metodo === 'POST') {
     const b = await cuerpo(req);
     await new Promise((r) => setTimeout(r, 400));
-    if (!env.ADMIN_PASSWORD) throw new HttpError(500, 'Falta el secreto ADMIN_PASSWORD en el Worker');
+    if (!env.ADMIN_PASSWORD)
+      throw new HttpError(503, 'Falta configurar la contraseña de admin (secreto ADMIN_PASSWORD en Cloudflare, de tipo «Secret»).');
     if (!igualSeguro(b.password || '', env.ADMIN_PASSWORD)) throw new HttpError(401, 'Contraseña incorrecta');
-    return json({ token: await firmar(env, { r: 'admin', exp: Date.now() + 30 * 864e5 }) });
+    return json({ token: await firmar(env, { r: 'admin', h: await huellaAdmin(env), exp: Date.now() + 30 * 864e5 }) });
   }
 
   await sesion(req, env, 'admin');
