@@ -200,6 +200,70 @@ const Nucleo = (() => {
       .alts.map((f) => `${f.altura.toFixed(2)} ${f.detalle}`)
       .join(' · ');
 
-  return { fmtTiempo, fmtMarca, leerMarca, resumen, clasificarPrueba, clasificacionGeneral, TEXTO_TIPO, infoAltura, RE_ALTURA, textoAltura, puntosDe, cfgPuntos };
+
+  // ---------------------------------------------------------------------
+  //  TURNOS: a quién le toca, calculado SOLO a partir de lo apuntado.
+  //  Así, aunque se recargue la app o cambie de juez, el orden no se pierde.
+  // ---------------------------------------------------------------------
+  const fuera = (ms) => ms.some((m) => m.estado === 'no_presentado' || m.estado === 'descalificado');
+
+  // Concursos con intentos: ronda 1 para todos, luego ronda 2, luego 3.
+  // Con mejora (6 intentos): solo los 8 mejores tras 3 intentos, del 8º al 1º.
+  function turnoIntentos(atletas, marcasDe, p, aplazados = new Set()) {
+    const activos = atletas.filter((a) => !fuera(marcasDe(a)));
+    const base = Math.min(3, p.intentos);
+    const ordenar = (lista) => lista.filter((a) => !aplazados.has(a)).concat(lista.filter((a) => aplazados.has(a)));
+    for (let r = 1; r <= base; r++) {
+      const pend = activos.filter((a) => !marcasDe(a).some((m) => m.intento === r));
+      if (pend.length) return { fase: 'normal', intento: r, cola: ordenar(pend), atleta: ordenar(pend)[0], hechos: activos.length - pend.length, total: activos.length };
+    }
+    if (p.intentos > 3) {
+      const cl = clasificarPrueba(activos, (a) => marcasDe(a).filter((m) => m.intento <= 3), p.medida);
+      const finalistas = cl.filter((f) => f.puesto && f.puesto <= 8).map((f) => f.atleta).reverse();
+      for (let r = 4; r <= p.intentos; r++) {
+        const pend = finalistas.filter((a) => !marcasDe(a).some((m) => m.intento === r));
+        if (pend.length) return { fase: 'mejora', intento: r, cola: ordenar(pend), atleta: ordenar(pend)[0], hechos: finalistas.length - pend.length, total: finalistas.length, finalistas };
+      }
+    }
+    return { terminado: true, total: activos.length };
+  }
+
+  // Altura: en cada altura, 1er intento de todos (en orden), luego el 2º de los que fallaron, luego el 3º.
+  // Cuando nadie tiene saltos pendientes en el listón, toca subirlo.
+  function turnoAltura(atletas, marcasDe, alturas, aplazados = new Set()) {
+    const hs = (alturas || []).slice().sort((a, b) => a - b);
+    const datos = atletas.map((a) => {
+      const ms = marcasDe(a);
+      const info = infoAltura(ms);
+      const por = new Map(info.alts.map((f) => [Math.round(f.altura * 100), f.detalle]));
+      return { a, np: fuera(ms), info, por, max: info.alts.length ? Math.round(info.alts[info.alts.length - 1].altura * 100) : null };
+    });
+    const maxGlobal = Math.max(-1, ...datos.map((x) => (x.max === null ? -1 : x.max)));
+    const ordenar = (lista) => lista.filter((a) => !aplazados.has(a)).concat(lista.filter((a) => aplazados.has(a)));
+    for (const h of hs) {
+      const cm = Math.round(h * 100);
+      for (let r = 1; r <= 3; r++) {
+        const pend = datos
+          .filter((x) => {
+            if (x.np || x.info.eliminado) return false;
+            const d = x.por.get(cm) || '';
+            if (!d && x.max !== null && x.max > cm) return false; // ya saltó más alto
+            if (!d && maxGlobal > cm) return false; // el listón ya está más alto: no empieza aquí
+            if (/[O-]$/.test(d) || d === 'XXX') return false;
+            return d.length === r - 1;
+          })
+          .map((x) => x.a);
+        if (pend.length) {
+          const enAltura = datos.filter((x) => !x.np && (x.por.has(cm) || (!x.info.eliminado && (x.max === null || x.max <= cm)))).length;
+          return { altura: h, intento: r, cola: ordenar(pend), atleta: ordenar(pend)[0], hechos: enAltura - pend.length, total: enAltura };
+        }
+      }
+    }
+    const siguen = datos.filter((x) => !x.np && !x.info.eliminado).map((x) => x.a);
+    if (!hs.length || siguen.length) return { necesitaSubir: true, ultima: hs.length ? hs[hs.length - 1] : null, siguen };
+    return { terminado: true };
+  }
+
+  return { turnoIntentos, turnoAltura, fmtTiempo, fmtMarca, leerMarca, resumen, clasificarPrueba, clasificacionGeneral, TEXTO_TIPO, infoAltura, RE_ALTURA, textoAltura, puntosDe, cfgPuntos };
 })();
 if (typeof module !== 'undefined') module.exports = Nucleo;

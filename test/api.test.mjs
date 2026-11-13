@@ -1,7 +1,7 @@
 import assert from 'assert/strict';
 import { pool, env, cargarWorker } from './entorno.mjs';
 import { execSync } from 'child_process';
-execSync('psql -q -h /tmp -p 5433 -U postgres -f test/schema.sql -f migraciones/002-altura-y-puntos.sql 2>/dev/null');
+execSync('psql -q -h /tmp -p 5433 -U postgres -f test/schema.sql -f migraciones/002-altura-y-puntos.sql -f migraciones/003-orden-actuacion.sql 2>/dev/null');
 const W = await cargarWorker();
 let ok = 0;
 const t = async (nombre, fn) => { try { await fn(); ok++; console.log('  ✓', nombre); } catch (e) { console.log('  ✗', nombre, '\n    ', e.message); process.exitCode = 1; } };
@@ -172,6 +172,16 @@ await t('no se pueden bajar intentos por debajo de los usados', async () => { co
 await t('añadir prueba y cambiar orden sí', async () => { const r = await req('PUT', '/api/admin/categorias/' + pre, { nombre: 'Prebenjamín', anio_desde: 2019, anio_hasta: 2021, clasificacion: 'ambas', pruebas: [{ prueba_id: P['Altura'] }, { prueba_id: P['60 m vallas'] }, { prueba_id: P['Lanzamiento de pelota'], intentos: 4 }, { prueba_id: P['Vortex'] }] }, A); assert.equal(r.s, 200, JSON.stringify(r.d)); const c = (await req('GET', '/api/admin/competiciones/' + comp, null, A)).d.categorias[0]; assert.deepEqual(c.pruebas.map((p) => p.nombre), ['Altura', '60 m vallas', 'Lanzamiento de pelota', 'Vortex']); assert.equal(c.pruebas[2].intentos, 4); });
 await t('no se puede borrar categoría con niños', async () => assert.equal((await req('DELETE', '/api/admin/categorias/' + pre, null, A)).s, 409));
 await t('quitar niño con marcas -> 409', async () => assert.equal((await req('DELETE', '/api/juez/inscripcion/' + insLucia.inscripcion_id, null, J)).s, 409));
+await t('orden de actuación', async () => {
+  const ins = (await req('GET', '/api/juez/categoria/' + pre, null, J)).d.inscritos.map((x) => x.inscripcion_id);
+  const nuevo = ins.slice().reverse();
+  assert.equal((await req('PUT', '/api/juez/orden', { categoria_id: pre, inscripciones: nuevo }, J)).s, 200);
+  assert.deepEqual((await req('GET', '/api/juez/categoria/' + pre, null, J)).d.inscritos.map((x) => x.inscripcion_id), nuevo);
+  const r = await req('POST', '/api/juez/inscribir', { categoria_id: pre, client_uuid: uuid(), atleta: { nombre: 'Último', anio_nacimiento: 2020 } }, J);
+  const lista = (await req('GET', '/api/juez/categoria/' + pre, null, J)).d.inscritos;
+  assert.equal(lista[lista.length - 1].inscripcion_id, r.d.inscripcion.inscripcion_id);
+  assert.equal((await req('PUT', '/api/juez/orden', { categoria_id: pre, inscripciones: nuevo }, Jotra)).s, 404);
+});
 await t('editar dorsal del niño', async () => assert.equal((await req('PUT', '/api/juez/inscripcion/' + insLucia.inscripcion_id, { dorsal: '7' }, J)).s, 200));
 await t('mover categoría', async () => { await req('POST', `/api/admin/categorias/${cats['Infantil']}/mover`, { dir: 'arriba' }, A); const c = (await req('GET', '/api/admin/competiciones/' + comp, null, A)).d.categorias; assert.deepEqual(c.map((x) => x.nombre), ['Prebenjamín', 'Benjamín', 'Infantil', 'Alevín']); });
 

@@ -1,0 +1,1 @@
+ALTER TABLE inscripciones ADD COLUMN IF NOT EXISTS orden INT;

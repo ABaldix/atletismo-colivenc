@@ -939,6 +939,9 @@ async function vistaJuezCategoria(catId, tabInicial) {
   pintarEstadoSync();
   let tab = tabInicial || LS.get('juez_tab_' + catId, 'ninos');
   let modoClasif = false;
+  let ordenando = null; // lista de refs mientras se cambia el orden de actuación
+  const aplazadosPorPrueba = new Map(); // cp -> {clave, refs:Set}
+  const ultimaAccion = new Map(); // cp -> {ref, intento, previo, texto}
   let sinRed = false;
 
   const cargar = async (forzar) => {
@@ -973,8 +976,19 @@ async function vistaJuezCategoria(catId, tabInicial) {
     const tabs = [{ k: 'ninos', t: `👥 Niños (${v.inscritos.length})` }, ...v.pruebas.map((p) => ({ k: 'p' + p.cp_id, t: p.nombre }))];
     let html = `${sinRed ? '<div class="aviso alerta peq">📴 Sin conexión: lo que apuntes se guarda en el móvil y se enviará solo.</div>' : ''}
       <div class="chips">${tabs.map((t) => `<button class="chip ${t.k === tab ? 'on' : ''}" data-tab="${t.k}">${esc(t.t)}</button>`).join('')}</div>`;
-    if (tab === 'ninos') {
+    if (tab === 'ninos' && ordenando) {
+      html += `<div class="aviso info peq">Orden en el que saltan o lanzan. Usa ↑ ↓ y guarda.</div>`;
+      html += ordenando
+        .map((ref, i) => {
+          const a = v.inscritos.find((x) => x.ref === ref);
+          return `<div class="juez-item" style="cursor:default"><span class="num">${i + 1}</span><span class="crece nom">${esc(nombreCompleto(a))}</span>
+            <button class="btn mini" data-sube="${i}" ${i === 0 ? 'disabled' : ''}>↑</button><button class="btn mini" data-baja="${i}" ${i === ordenando.length - 1 ? 'disabled' : ''}>↓</button></div>`;
+        })
+        .join('');
+      html += `<div class="grid2" style="margin-top:12px"><button class="btn" id="orden-cancelar">Cancelar</button><button class="btn prim" id="orden-guardar">Guardar orden</button></div>`;
+    } else if (tab === 'ninos') {
       html += `<button class="btn prim blq" id="anadir" style="margin-bottom:12px">＋ Añadir niño</button>`;
+      if (v.inscritos.length > 1) html += `<button class="btn blq" id="ordenar" style="margin-bottom:12px">↕ Orden de actuación</button>`;
       if (!v.inscritos.length) html += '<div class="vacio">Todavía no hay niños. Llámalos y ve añadiéndolos.</div>';
       html += v.inscritos
         .map(
@@ -985,7 +999,12 @@ async function vistaJuezCategoria(catId, tabInicial) {
         .join('');
     } else {
       const p = v.pruebas.find((x) => 'p' + x.cp_id === tab);
-      if (p.medida === 'altura') html += htmlAlturaJuez(v, p) + `<button class="btn blq" id="anadir" style="margin-top:12px">＋ Añadir niño que llega tarde</button>`;
+      const usaT = p.medida === 'altura' || p.intentos > 1;
+      const modoP = usaT ? LS.get('juez_modo_' + p.cp_id, 'turnos') : 'lista';
+      if (usaT)
+        html += `<div class="grid2" style="margin-bottom:10px"><button class="btn mini ${modoP === 'turnos' ? 'prim' : ''}" data-modo="turnos">▶ Por turnos</button><button class="btn mini ${modoP === 'lista' ? 'prim' : ''}" data-modo="lista">📋 Lista completa</button></div>`;
+      if (modoP === 'turnos') html += htmlTurno(v, p) + `<button class="btn blq" id="anadir" style="margin-top:12px">＋ Añadir niño que llega tarde</button>`;
+      else if (p.medida === 'altura') html += htmlAlturaJuez(v, p) + `<button class="btn blq" id="anadir" style="margin-top:12px">＋ Añadir niño que llega tarde</button>`;
       else {
       const p = v.pruebas.find((x) => 'p' + x.cp_id === tab);
       html += `<div class="fila" style="margin-bottom:10px"><div class="crece peq suave">${p.medida === 'tiempo' ? '⏱️ Tiempo' : '📏 Metros'} · ${p.intentos} intento(s)${p.intentos === 6 ? ' (3 + mejora)' : ''}</div>
@@ -1042,7 +1061,194 @@ async function vistaJuezCategoria(catId, tabInicial) {
       })
     );
     const pa = tab !== 'ninos' && v.pruebas.find((x) => 'p' + x.cp_id === tab);
-    if (pa && pa.medida === 'altura') enlazarAlturaJuez(v, pa);
+    $$('[data-modo]').forEach((b) =>
+      b.addEventListener('click', () => {
+        LS.set('juez_modo_' + pa.cp_id, b.dataset.modo);
+        pintar();
+      })
+    );
+    const modoActual = pa && (pa.medida === 'altura' || pa.intentos > 1) ? LS.get('juez_modo_' + pa.cp_id, 'turnos') : 'lista';
+    if (pa && modoActual === 'turnos') enlazarTurno(v, pa);
+    else if (pa && pa.medida === 'altura') enlazarAlturaJuez(v, pa);
+    // orden de actuación
+    const bo = $('#ordenar');
+    if (bo) bo.addEventListener('click', () => ((ordenando = v.inscritos.map((a) => a.ref)), pintar()));
+    $$('[data-sube]').forEach((b) => b.addEventListener('click', () => { const i = +b.dataset.sube; [ordenando[i - 1], ordenando[i]] = [ordenando[i], ordenando[i - 1]]; pintar(); }));
+    $$('[data-baja]').forEach((b) => b.addEventListener('click', () => { const i = +b.dataset.baja; [ordenando[i + 1], ordenando[i]] = [ordenando[i], ordenando[i + 1]]; pintar(); }));
+    const oc = $('#orden-cancelar');
+    if (oc) oc.addEventListener('click', () => ((ordenando = null), pintar()));
+    const og = $('#orden-guardar');
+    if (og)
+      og.addEventListener('click', async () => {
+        if (ordenando.some((r) => r[0] !== 'i')) return aviso('Hay niños aún sin enviar. Espera a que se guarden (✓) para ordenar.', 4000);
+        if (!navigator.onLine) return aviso('Para guardar el orden hace falta conexión.');
+        og.disabled = true;
+        try {
+          await api('juez/orden', { method: 'PUT', token: s.token, body: { categoria_id: catId, inscripciones: ordenando.map((r) => +r.slice(1)) } });
+          const c = cacheCat(catId);
+          c.inscritos.sort((x, y) => ordenando.indexOf('i' + x.inscripcion_id) - ordenando.indexOf('i' + y.inscripcion_id));
+          guardarCacheCat(catId, c);
+          ordenando = null;
+          aviso('✓ Orden guardado');
+          pintar();
+        } catch (x) {
+          og.disabled = false;
+          aviso(x.message, 4000);
+        }
+      });
+  }
+
+  // ---------------- MODO POR TURNOS ----------------
+  function aplazadosDe(p, clave, v) {
+    let a = aplazadosPorPrueba.get(p.cp_id);
+    if (!a || a.clave !== clave) {
+      a = { clave, refs: new Set() };
+      aplazadosPorPrueba.set(p.cp_id, a);
+    }
+    return new Set(v.inscritos.filter((x) => a.refs.has(x.ref)));
+  }
+
+  function calcularTurno(v, p) {
+    const md = (a) => celdasDe(v, a.ref, p);
+    let tr = p.medida === 'altura' ? N.turnoAltura(v.inscritos, md, p.alturas) : N.turnoIntentos(v.inscritos, md, p);
+    if (tr.atleta) {
+      const clave = `${tr.intento}|${tr.altura || ''}`;
+      const ap = aplazadosDe(p, clave, v);
+      if (ap.size) tr = p.medida === 'altura' ? N.turnoAltura(v.inscritos, md, p.alturas, ap) : N.turnoIntentos(v.inscritos, md, p, ap);
+      tr.clave = clave;
+    }
+    return tr;
+  }
+
+  const ORD = ['', '1er', '2º', '3er', '4º', '5º', '6º'];
+
+  function htmlTurno(v, p) {
+    if (!v.inscritos.length) return '<div class="vacio">Primero añade a los niños.</div>';
+    const tr = calcularTurno(v, p);
+    const deshacer = ultimaAccion.get(p.cp_id);
+    const btnDeshacer = deshacer ? `<button class="btn blq mini" id="t-deshacer" style="margin-top:10px">↶ Deshacer: ${esc(deshacer.texto)}</button>` : '';
+    if (p.medida === 'altura' && tr.necesitaSubir) {
+      const ult = tr.ultima;
+      const sug = ult !== null ? [0.03, 0.05, 0.1].map((x) => Math.round((ult + x) * 100) / 100) : [];
+      return `<div class="tarjeta" style="text-align:center">
+        ${ult !== null ? `<div class="suave">Todos han terminado en <b>${ult.toFixed(2)} m</b></div><div style="margin:8px 0">Siguen en competición: <b>${tr.siguen.map((a) => esc(a.nombre)).join(', ')}</b></div>` : '<div class="suave" style="margin-bottom:8px">¿A qué altura empieza el listón?</div>'}
+        <h3 style="margin:10px 0">${ult !== null ? 'Subir el listón a…' : 'Altura inicial'}</h3>
+        ${sug.length ? `<div class="grid2" style="margin-bottom:10px">${sug.map((h, i) => `<button class="btn ${i === 1 ? 'prim' : ''}" data-subir="${h}">${h.toFixed(2)} m</button>`).join('')}</div>` : ''}
+        <div class="fila"><input class="ent crece" id="t-altura" inputmode="decimal" placeholder="${ult !== null ? 'Otra altura' : 'ej. 0.70'}" style="text-align:center;font-weight:700"><button class="btn prim" id="t-poner">Poner</button></div>
+      </div>${btnDeshacer}`;
+    }
+    if (tr.terminado)
+      return `<div class="tarjeta" style="text-align:center"><div style="font-size:40px">🏁</div><h3>Prueba terminada</h3><p class="suave">Todos han hecho sus intentos.</p>
+        <button class="btn prim blq" data-modo-ir="lista">Ver clasificación</button></div>${btnDeshacer}`;
+    const a = tr.atleta;
+    const cs = celdasDe(v, a.ref, p);
+    const r = N.resumen(cs, p.medida);
+    const sig = tr.cola.filter((x) => x !== a);
+    let titulo, cuerpo;
+    if (p.medida === 'altura') {
+      const cm = Math.round(tr.altura * 100);
+      const d = (v.celdas.get(claveCelda(a.ref, p.cp_id, cm)) || {}).detalle || '';
+      titulo = `Listón a <b>${tr.altura.toFixed(2)} m</b> · ${ORD[tr.intento]} intento`;
+      const slots = [0, 1, 2].map((k) => `<span class="slot-t ${d[k] === 'O' ? 'o' : d[k] === 'X' ? 'x' : ''}">${d[k] || '·'}</span>`).join('');
+      cuerpo = `<div style="display:flex;gap:6px;justify-content:center;margin:10px 0">${slots}</div>
+        <div class="grid3"><button class="btn ok t-gr" data-t="O">O<small>Supera</small></button><button class="btn peligro t-gr" data-t="X">X<small>Nulo</small></button><button class="btn t-gr" data-t="-">–<small>Pasa</small></button></div>`;
+    } else {
+      titulo = tr.fase === 'mejora' ? `<b>Mejora</b> · ${ORD[tr.intento]} intento de ${p.intentos}` : `${ORD[tr.intento]} intento de ${Math.min(3, p.intentos)}${p.intentos > 3 ? ' (+ mejora)' : ''}`;
+      const casillas = Array.from({ length: p.intentos }, (_, k) => {
+        const c = cs.find((x) => x.intento === k + 1);
+        const t = !c ? '·' : c.estado === 'valida' ? N.fmtMarca(c.valor, p.medida, false) : c.estado === 'nulo' ? 'X' : c.estado === 'no_presentado' ? 'NP' : 'DQ';
+        return `<span class="slot-t ${k + 1 === tr.intento ? 'actual' : ''} ${c && c.estado === 'nulo' ? 'x' : ''}" style="min-width:52px">${esc(t)}</span>`;
+      }).join('');
+      cuerpo = `<div style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin:10px 0">${casillas}</div>
+        <input id="t-marca" inputmode="decimal" placeholder="ej. 5.20" autocomplete="off" class="ent" style="min-height:62px;font-size:28px;font-weight:800;text-align:center;margin-bottom:6px">
+        <div class="err-campo" id="t-err" style="margin:0 0 8px;text-align:center"></div>
+        <div class="grid2"><button class="btn ok t-gr" data-t="guardar">✓<small>Guardar marca</small></button><button class="btn peligro t-gr" data-t="nulo">X<small>Nulo</small></button></div>`;
+    }
+    return `<div class="tarjeta turno">
+        <div class="fila"><div class="crece peq">${titulo}</div><span class="etq gris">${tr.hechos} de ${tr.total}</span></div>
+        <div class="turno-nombre">${esc(nombreCompleto(a))}</div>
+        <div class="peq suave" style="text-align:center">${a.dorsal ? 'Dorsal ' + esc(a.dorsal) + ' · ' : ''}${r.tipo === 'marca' ? 'Mejor: <b>' + esc(N.fmtMarca(r.valor, p.medida)) + '</b>' : 'Sin marca todavía'}${p.medida === 'altura' && r.info && r.info.alts.length ? '<br>' + esc(N.textoAltura(cs)) : ''}</div>
+        ${cuerpo}
+        <div class="grid2" style="margin-top:8px"><button class="btn mini" data-t="luego">⏭ Luego (no está)</button><button class="btn mini" data-t="np">No presentado</button></div>
+      </div>
+      ${sig.length ? `<div class="peq suave" style="margin:2px 4px 6px">A continuación:</div><div class="chips">${sig.slice(0, 8).map((x, i) => `<span class="chip" style="cursor:default${i === 0 ? ';border-color:var(--azul);font-weight:800' : ''}">${esc(x.nombre)}</span>`).join('')}${sig.length > 8 ? `<span class="chip">+${sig.length - 8}</span>` : ''}</div>` : '<div class="peq suave" style="margin:2px 4px">Es el último de este intento.</div>'}
+      ${btnDeshacer}`;
+  }
+
+  function enlazarTurno(v, p) {
+    const tr = calcularTurno(v, p);
+    const comp = s.competicion.id;
+    const guardar = (a, intento, deseado, texto) => {
+      const previa = v.celdas.get(claveCelda(a.ref, p.cp_id, intento));
+      const previo = previa && !previa.borrada ? { estado: previa.estado, valor: previa.valor, detalle: previa.detalle || null } : null;
+      encolarMarca(comp, catId, a.ref, p.cp_id, intento, deseado);
+      ultimaAccion.set(p.cp_id, { ref: a.ref, intento, previo, texto: `${a.nombre} ${texto}` });
+      if (navigator.vibrate) try { navigator.vibrate(20); } catch {}
+      pintar();
+      const v2 = vistaCatLocal(catId);
+      const t2 = calcularTurno(v2, v2.pruebas.find((x) => x.cp_id === p.cp_id));
+      aviso(`✓ ${a.nombre}: ${texto}${t2.atleta ? ' · Ahora: ' + t2.atleta.nombre : ''}`);
+    };
+    const des = $('#t-deshacer');
+    if (des)
+      des.addEventListener('click', () => {
+        const u = ultimaAccion.get(p.cp_id);
+        if (!u) return;
+        encolarMarca(comp, catId, u.ref, p.cp_id, u.intento, u.previo);
+        ultimaAccion.delete(p.cp_id);
+        aviso('Deshecho');
+        pintar();
+      });
+    const ponerAltura = (h) => {
+      if (!(h > 0 && h < 10)) return aviso('Altura no válida');
+      h = Math.round(h * 100) / 100;
+      if (!p.alturas.some((x) => Math.abs(x - h) < 0.001)) encolarAlturas(comp, catId, p.cp_id, [h]);
+      LS.set('juez_alt_' + p.cp_id, h);
+      pintar();
+    };
+    $$('[data-subir]').forEach((b) => b.addEventListener('click', () => ponerAltura(Number(b.dataset.subir))));
+    const tp = $('#t-poner');
+    if (tp)
+      tp.addEventListener('click', () => {
+        const r = N.leerMarca($('#t-altura').value, 'altura');
+        if (r.error || r.vacio) return aviso('Escribe la altura en metros, ej. 0.85');
+        ponerAltura(r.valor);
+      });
+    $$('[data-modo-ir]').forEach((b) => b.addEventListener('click', () => { LS.set('juez_modo_' + p.cp_id, 'lista'); modoClasif = true; pintar(); }));
+    if (!tr.atleta) return;
+    const a = tr.atleta;
+    const inp = $('#t-marca');
+    if (inp) {
+      setTimeout(() => inp.focus(), 50);
+      inp.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), $('[data-t="guardar"]').click()));
+    }
+    $$('[data-t]').forEach((b) =>
+      b.addEventListener('click', async () => {
+        const t = b.dataset.t;
+        if (t === 'luego') {
+          aplazadosPorPrueba.get(p.cp_id).refs.add(a.ref);
+          aviso(`${a.nombre} saltará al final de este intento`);
+          return pintar();
+        }
+        if (t === 'np') {
+          if (!(await confirmar('¿No presentado?', `${esc(a.nombre)} no hará esta prueba y saldrá de los turnos.`, { si: 'Sí, no presentado' }))) return pintar();
+          return guardar(a, p.medida === 'altura' ? 0 : 1, { estado: 'no_presentado', valor: null, detalle: null }, 'no presentado');
+        }
+        if (p.medida === 'altura') {
+          const cm = Math.round(tr.altura * 100);
+          const d = (v.celdas.get(claveCelda(a.ref, p.cp_id, cm)) || {}).detalle || '';
+          const nd = d + t;
+          if (!N.RE_ALTURA.test(nd)) return aviso('Combinación no válida');
+          const estado = nd.includes('O') ? 'valida' : nd.endsWith('-') ? 'pasa' : nd === 'XXX' ? 'nulo' : 'en_curso';
+          return guardar(a, cm, { estado, valor: tr.altura, detalle: nd }, `${tr.altura.toFixed(2)} ${t === 'O' ? 'superado' : t === 'X' ? 'nulo' : 'pasa'}`);
+        }
+        if (t === 'nulo') return guardar(a, tr.intento, { estado: 'nulo', valor: null }, `${ORD[tr.intento]} intento nulo`);
+        const r = N.leerMarca(inp.value, p.medida);
+        if (r.vacio) return ($('#t-err').textContent = 'Escribe la marca o pulsa Nulo');
+        if (r.error) return ($('#t-err').textContent = r.error);
+        guardar(a, tr.intento, { estado: 'valida', valor: r.valor }, N.fmtMarca(r.valor, p.medida));
+      })
+    );
   }
 
   // ---------------- ALTURA CON LISTÓN ----------------

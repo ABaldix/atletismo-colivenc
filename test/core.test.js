@@ -43,3 +43,37 @@ t('puntos 20..10 y mínimo', () => { const muchos = Array.from({ length: 14 }, (
 t('puntos con empate', () => { const c = N.clasificarPrueba(at, (a) => M[a.nombre], 'tiempo', { max: 20, min: 10 }); assert.deepEqual(c.map((f) => f.puntos), [20, 19, 19, 0, 0]); });
 t('general puntos club', () => { const g = N.clasificacionGeneral(at3, pr, md, 'puntos_club', { max: 20, min: 10 }); assert.deepEqual(g.map((f) => [f.atleta.nombre, f.total, f.puesto]), [['B', 39, 1], ['A', 38, 2], ['C', 37, 3], ['D', 0, null]]); });
 console.log(ok, 'pruebas del núcleo OK (con altura y puntos)');
+// ---- Turnos ----
+{
+  const ninos = ['Ana', 'Bea', 'Carla', 'Dani'].map((n) => ({ nombre: n }));
+  const M = new Map(ninos.map((a) => [a, []]));
+  const md = (a) => M.get(a);
+  const p3 = { intentos: 3, medida: 'metros' };
+  const apunta = (a, intento, valor, estado = 'valida') => M.get(a).push({ intento, valor, estado });
+  t('turno: empieza Ana, ronda 1', () => { const tr = N.turnoIntentos(ninos, md, p3); assert.equal(tr.atleta.nombre, 'Ana'); assert.equal(tr.intento, 1); });
+  t('turno: tras Ana y Bea va Carla', () => { apunta(ninos[0], 1, 5); apunta(ninos[1], 1, null, 'nulo'); const tr = N.turnoIntentos(ninos, md, p3); assert.equal(tr.atleta.nombre, 'Carla'); assert.equal(tr.hechos, 2); });
+  t('turno: aplazar a Carla pasa a Dani', () => { const tr = N.turnoIntentos(ninos, md, p3, new Set([ninos[2]])); assert.equal(tr.atleta.nombre, 'Dani'); assert.deepEqual(tr.cola.map((a) => a.nombre), ['Dani', 'Carla']); });
+  t('turno: no presentado se salta', () => { M.get(ninos[2]).push({ intento: 1, estado: 'no_presentado' }); apunta(ninos[3], 1, 4); const tr = N.turnoIntentos(ninos, md, p3); assert.equal(tr.intento, 2); assert.equal(tr.atleta.nombre, 'Ana'); assert.equal(tr.total, 3); });
+  t('turno: fin tras 3 rondas', () => { for (const r of [2, 3]) for (const a of [ninos[0], ninos[1], ninos[3]]) apunta(a, r, 3 + r); assert.equal(N.turnoIntentos(ninos, md, p3).terminado, true); });
+  t('mejora: 8 mejores del 8º al 1º', () => {
+    const doce = Array.from({ length: 12 }, (_, i) => ({ nombre: 'n' + i }));
+    const MM = new Map(doce.map((a, i) => [a, [1, 2, 3].map((r) => ({ intento: r, valor: 5 + i / 10, estado: 'valida' }))]));
+    const tr = N.turnoIntentos(doce, (a) => MM.get(a), { intentos: 6, medida: 'metros' });
+    assert.equal(tr.fase, 'mejora'); assert.equal(tr.intento, 4); assert.equal(tr.total, 8); assert.equal(tr.atleta.nombre, 'n4'); assert.equal(tr.cola[7].nombre, 'n11');
+  });
+}
+{
+  const ninos = ['Ana', 'Bea', 'Carla'].map((n) => ({ nombre: n }));
+  const D = new Map(ninos.map((a) => [a, new Map()]));
+  const md = (a) => [...D.get(a)].map(([cm, d]) => ({ intento: cm, valor: cm / 100, detalle: d, estado: 'x' }));
+  const salta = (a, h, c) => { const m = D.get(a); m.set(Math.round(h * 100), (m.get(Math.round(h * 100)) || '') + c); };
+  const T = (alts) => N.turnoAltura(ninos, md, alts);
+  t('altura: sin listón pide altura', () => assert.equal(T([]).necesitaSubir, true));
+  t('altura: 1er intento en orden', () => { const tr = T([0.8]); assert.equal(tr.atleta.nombre, 'Ana'); assert.equal(tr.intento, 1); });
+  t('altura: tras el 1º de todos, 2º intento de los que fallaron', () => { salta(ninos[0], 0.8, 'O'); salta(ninos[1], 0.8, 'X'); salta(ninos[2], 0.8, 'X'); const tr = T([0.8]); assert.equal(tr.intento, 2); assert.equal(tr.atleta.nombre, 'Bea'); assert.deepEqual(tr.cola.map((a) => a.nombre), ['Bea', 'Carla']); });
+  t('altura: todos terminan -> subir listón', () => { salta(ninos[1], 0.8, 'O'); salta(ninos[2], 0.8, 'X'); salta(ninos[2], 0.8, 'X'); const tr = T([0.8]); assert.equal(tr.necesitaSubir, true); assert.deepEqual(tr.siguen.map((a) => a.nombre), ['Ana', 'Bea']); });
+  t('altura: nueva altura, Carla eliminada no salta', () => { const tr = T([0.8, 0.85]); assert.equal(tr.altura, 0.85); assert.deepEqual(tr.cola.map((a) => a.nombre), ['Ana', 'Bea']); });
+  t('altura: el que pasa no salta en esa altura', () => { salta(ninos[0], 0.85, '-'); const tr = T([0.8, 0.85]); assert.deepEqual(tr.cola.map((a) => a.nombre), ['Bea']); });
+  t('altura: fin cuando todos eliminados', () => { salta(ninos[1], 0.85, 'XXX'); salta(ninos[0], 0.9, 'XXX'); assert.equal(T([0.8, 0.85, 0.9]).terminado, true); });
+}
+console.log(ok, 'pruebas del núcleo con turnos');

@@ -644,7 +644,7 @@ async function apiJuez(req, env, ruta) {
     const inscritos = await sql(
       env,
       `SELECT i.id AS inscripcion_id, i.client_uuid, i.dorsal, a.id AS atleta_id, a.nombre, a.apellidos, a.anio_nacimiento, a.sexo
-         FROM inscripciones i JOIN atletas a ON a.id=i.atleta_id WHERE i.categoria_id=$1::int ORDER BY i.id`,
+         FROM inscripciones i JOIN atletas a ON a.id=i.atleta_id WHERE i.categoria_id=$1::int ORDER BY i.orden NULLS LAST, i.id`,
       [cat.id]
     );
     const marcas = await sql(
@@ -743,7 +743,8 @@ async function apiJuez(req, env, ruta) {
     try {
       await sql(
         env,
-        `INSERT INTO inscripciones (categoria_id, atleta_id, dorsal, client_uuid) VALUES ($1::int,$2::int,$3,$4::uuid)
+        `INSERT INTO inscripciones (categoria_id, atleta_id, dorsal, client_uuid, orden)
+         VALUES ($1::int,$2::int,$3,$4::uuid,(SELECT max(orden)+1 FROM inscripciones WHERE categoria_id=$1::int))
          ON CONFLICT (categoria_id, atleta_id) DO UPDATE SET dorsal = COALESCE(inscripciones.dorsal, EXCLUDED.dorsal)`,
         [cat.id, atletaId, dorsal, b.client_uuid]
       );
@@ -787,6 +788,20 @@ async function apiJuez(req, env, ruta) {
       }
       return json({ ok: true });
     }
+  }
+
+  if (ruta === 'orden' && metodo === 'PUT') {
+    exigirAbierta(comp);
+    const b = await cuerpo(req);
+    const cat = await categoriaDelJuez(env, comp, entero(b.categoria_id, { min: 1, campo: 'categoría', nulo: false }));
+    const ids = (Array.isArray(b.inscripciones) ? b.inscripciones : []).map((x) => entero(x, { min: 1, campo: 'inscripción', nulo: false }));
+    if (new Set(ids).size !== ids.length) throw new HttpError(400, 'Orden con niños repetidos');
+    await sql(
+      env,
+      `UPDATE inscripciones i SET orden = x.pos FROM unnest($2::int[]) WITH ORDINALITY AS x(id, pos) WHERE i.id = x.id AND i.categoria_id = $1::int`,
+      [cat.id, '{' + ids.join(',') + '}']
+    );
+    return json({ ok: true });
   }
 
   if (ruta === 'alturas' && metodo === 'PUT') {
