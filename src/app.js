@@ -334,12 +334,36 @@ async function vistaDirecto(id) {
     }
     const enDirecto = d.competicion.estado === 'en_curso';
     const yBuscar = document.activeElement && document.activeElement.id === 'buscar';
+    // Resumen del niño buscado: todas sus pruebas de un vistazo
+    let resumenBusqueda = '';
+    if (buscar.length >= 3) {
+      const encontrados = d.atletas.filter((a) => normaliza(a.nombre).includes(buscar)).slice(0, 4);
+      for (const a0 of encontrados) {
+        const c = d.categorias.find((k) => k.id === a0.categoria_id);
+        if (!c) continue;
+        const ats = atletasDe(c.id);
+        const yo = ats.find((x) => x.id === a0.inscripcion_id);
+        const cfg = N.cfgPuntos(c);
+        const lineas = c.pruebas.map((p) => {
+          const f = N.clasificarPrueba(ats, (x) => marcasDe(x, p), p.medida, cfg).find((x) => x.atleta === yo);
+          const m = f.r.tipo === 'marca' ? N.fmtMarca(f.r.valor, p.medida) : f.r.tipo === 'pendiente' ? '—' : N.TEXTO_TIPO[f.r.tipo];
+          return `<div class="fila" style="padding:5px 0;border-bottom:1px solid #eef1f5"><span class="crece">${esc(p.nombre)}</span><b>${esc(m)}</b><span class="etq gris" style="min-width:44px;text-align:center">${f.puesto ? f.puesto + 'º' : '–'}</span>${cfg ? `<span class="etq" style="min-width:52px;text-align:center">${f.puntos} pts</span>` : ''}</div>`;
+        });
+        let general = '';
+        if (c.clasificacion !== 'prueba' && c.pruebas.length > 1) {
+          const g = N.clasificacionGeneral(ats, c.pruebas, marcasDe, c.puntuacion_general, cfg).find((x) => x.atleta === yo);
+          if (g && g.tiene) general = `<div class="fila" style="padding-top:8px"><b class="crece">🏆 General</b><b>${g.puesto}º</b><span class="etq verde">${g.total}${cfg || c.puntuacion_general === 'puntos_puesto' ? ' pts' : ''}</span></div>`;
+        }
+        resumenBusqueda += `<div class="tarjeta" style="border:2px solid var(--amarillo)"><div class="fila"><b class="crece">${esc(yo.nombre)}</b><span class="etq">${esc(c.nombre)}</span></div>${lineas.join('')}${general}</div>`;
+      }
+    }
     app.innerHTML = `
       <div class="fila no-imp" style="margin-bottom:10px">
         <div class="crece peq suave">${esc(fechaBonita(d.competicion.fecha))}${d.competicion.lugar ? ' · ' + esc(d.competicion.lugar) : ''}</div>
         ${enDirecto ? '<span class="etq verde">● En directo</span>' : `<span class="etq gris">${ESTADO_COMP[d.competicion.estado][0]}</span>`}
       </div>
       <input class="ent no-imp" id="buscar" type="search" placeholder="🔍 Buscar a mi hijo/a por nombre" value="${esc(buscar)}" style="margin-bottom:10px" autocomplete="off">
+      ${resumenBusqueda}
       <div class="chips">${d.categorias.map((c) => `<button class="chip ${c.id === cat.id ? 'on' : ''}" data-cat="${c.id}">${esc(c.nombre)}${c.sexo !== 'mixto' ? ' ' + (c.sexo === 'masculino' ? '♂' : '♀') : ''}</button>`).join('')}</div>
       <div class="chips">${tabs.map((t) => `<button class="chip ${t.k === estado.tab ? 'on' : ''}" data-tab="${t.k}">${esc(t.t)}</button>`).join('')}</div>
       <div class="peq suave" style="margin:0 0 8px">${esc(cat.nombre)} · ${esc(anios(cat))} · ${SEXO[cat.sexo]} · ${atletas.length} niño(s)</div>

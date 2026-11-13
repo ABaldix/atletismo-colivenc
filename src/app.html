@@ -98,8 +98,9 @@ input.ent:focus,select.ent:focus{outline:none;border-color:var(--azul);box-shado
 .intento .tog{min-width:64px;min-height:56px;border-radius:12px;border:2px solid var(--borde);background:#fff;font-weight:800;cursor:pointer}
 .intento .tog.on{background:var(--rojo);border-color:var(--rojo);color:#fff}
 .err-campo{color:var(--rojo);font-size:14px;font-weight:600;margin:-4px 0 10px 34px}
-#toast{position:fixed;left:50%;top:calc(64px + env(safe-area-inset-top));transform:translateX(-50%) translateY(-220%);background:#17202c;color:#fff;padding:12px 18px;border-radius:12px;z-index:60;transition:transform .2s;max-width:92vw;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.25)}
-#toast.ver{transform:translateX(-50%) translateY(0)}
+#toast{position:fixed;left:50%;top:calc(64px + env(safe-area-inset-top));transform:translateX(-50%) translateY(-220%);background:#17202c;color:#fff;padding:12px 18px;border-radius:12px;z-index:60;transition:transform .2s,opacity .2s;max-width:92vw;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.25)}
+#toast{opacity:0;pointer-events:none}
+#toast.ver{transform:translateX(-50%) translateY(0);opacity:1}
 .flotante{position:fixed;right:16px;bottom:calc(18px + env(safe-area-inset-bottom));z-index:30;border-radius:999px;box-shadow:0 6px 18px rgba(11,92,173,.35)}
 .cargando{text-align:center;padding:40px;color:var(--suave)}
 .separador{height:1px;background:var(--borde);margin:14px 0}
