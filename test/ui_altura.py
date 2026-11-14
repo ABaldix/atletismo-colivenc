@@ -27,6 +27,7 @@ async def main():
         await J.click('#anadir'); await J.fill('#hoja input[name=nombre]',n); await J.fill('#hoja input[name=anio]','2015'); await J.click('#hoja button:has-text("Chica")'); await J.click('#hoja button:has-text("Añadir")'); await J.wait_for_timeout(250)
     await J.wait_for_timeout(800)
     await J.click('.chip:has-text("Altura")'); await J.wait_for_timeout(300)
+    await J.click('[data-modo="lista"]'); await J.wait_for_timeout(200)
     await J.click('#mas-altura'); await J.fill('#hoja input[name=h]','0,90'); await J.click('#hoja button:has-text("Poner el listón")'); await J.wait_for_timeout(500)
     async def toca(i,c): await J.click(f'.juez-item >> nth={i} >> [data-c="{c}"]'); await J.wait_for_timeout(120)
     # 0.90: Ana O, Bea XO, Carla -, Dani XXX, Eva O
@@ -51,11 +52,13 @@ async def main():
     print('clasif juez:', ' | '.join(l for l in (await J.inner_text('main')).split('\n') if l.strip() and ('º' in l or 'pts' in l))[:300])
     # Peso con mejora
     await J.click('.chip:has-text("Peso")'); await J.wait_for_timeout(300)
+    await J.click('[data-modo="lista"]'); await J.wait_for_timeout(200)
     await J.click('.juez-item >> nth=0'); await J.fill('#hoja input[name=i1]','5.2'); await J.fill('#hoja input[name=i2]','5.6'); await J.fill('#hoja input[name=i3]','5.1')
     print('mejora visible:', await J.locator('#hoja >> text=Mejora').count(), '| intentos en hoja:', await J.locator('#hoja .intento').count())
     await J.click('#hoja button:has-text("Guardar")'); await J.wait_for_timeout(800)
     # 60 m
     await J.click('.chip:has-text("60 m")'); await J.wait_for_timeout(300)
+    await J.click('[data-modo="lista"]'); await J.wait_for_timeout(200)
     for i,t in enumerate(['9.80','9.50','10.2','9.50','11']):
         await J.click(f'.juez-item >> nth={i}'); await J.fill('#hoja input[name=i1]',t); await J.click('#hoja button:has-text("Guardar")'); await J.wait_for_timeout(250)
     await J.wait_for_timeout(1200)
