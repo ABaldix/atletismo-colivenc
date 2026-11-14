@@ -180,7 +180,7 @@ async function categoriasDe(env, competicionId) {
     env,
     `SELECT cp.id AS cp_id, cp.categoria_id, cp.orden, p.id AS prueba_id, p.nombre, p.medida,
             COALESCE(cp.intentos, p.intentos) AS intentos, cp.intentos AS intentos_propios,
-            array_to_string(cp.alturas, ',') AS alturas_txt
+            array_to_string(cp.alturas, ',') AS alturas_txt, cp.por_serie
        FROM categoria_pruebas cp
        JOIN pruebas p ON p.id = cp.prueba_id
        JOIN categorias c ON c.id = cp.categoria_id
@@ -238,7 +238,14 @@ async function datosCompeticion(env, id, completo) {
       WHERE c.competicion_id = $1::int`,
     [id]
   );
-  return { competicion, categorias, atletas, marcas, generado: new Date().toISOString() };
+  const series = await sql(
+    env,
+    `SELECT s.categoria_prueba_id, s.inscripcion_id, s.serie, s.calle
+       FROM series s JOIN categoria_pruebas cp ON cp.id = s.categoria_prueba_id JOIN categorias c ON c.id = cp.categoria_id
+      WHERE c.competicion_id = $1::int`,
+    [id]
+  );
+  return { competicion, categorias, atletas, marcas, series, generado: new Date().toISOString() };
 }
 
 // ---------------------------------------------------------------------
@@ -288,7 +295,7 @@ async function guardarPruebasCategoria(env, categoriaId, pruebas) {
     const pid = entero(p.prueba_id, { min: 1, campo: 'prueba', nulo: false });
     if (vistos.has(pid)) return;
     vistos.add(pid);
-    limpias.push({ prueba_id: pid, intentos: entero(p.intentos, { min: 1, max: 10, campo: 'intentos' }), orden: i });
+    limpias.push({ prueba_id: pid, intentos: entero(p.intentos, { min: 1, max: 10, campo: 'intentos' }), por_serie: entero(p.por_serie, { min: 2, max: 12, campo: 'niños por serie' }), orden: i });
   });
   const actuales = await sql(
     env,
@@ -319,9 +326,9 @@ async function guardarPruebasCategoria(env, categoriaId, pruebas) {
   for (const l of limpias) {
     await sql(
       env,
-      `INSERT INTO categoria_pruebas (categoria_id, prueba_id, intentos, orden) VALUES ($1::int, $2::int, $3::int, $4::int)
-       ON CONFLICT (categoria_id, prueba_id) DO UPDATE SET intentos = EXCLUDED.intentos, orden = EXCLUDED.orden`,
-      [categoriaId, l.prueba_id, l.intentos, l.orden]
+      `INSERT INTO categoria_pruebas (categoria_id, prueba_id, intentos, orden, por_serie) VALUES ($1::int, $2::int, $3::int, $4::int, $5::int)
+       ON CONFLICT (categoria_id, prueba_id) DO UPDATE SET intentos = EXCLUDED.intentos, orden = EXCLUDED.orden, por_serie = EXCLUDED.por_serie`,
+      [categoriaId, l.prueba_id, l.intentos, l.orden, l.por_serie]
     );
   }
 }
@@ -483,7 +490,7 @@ async function apiAdmin(req, env, ruta) {
       );
       await sql(
         env,
-        `INSERT INTO categoria_pruebas (categoria_id, prueba_id, intentos, orden, alturas) SELECT $2::int, prueba_id, intentos, orden, alturas FROM categoria_pruebas WHERE categoria_id=$1::int`,
+        `INSERT INTO categoria_pruebas (categoria_id, prueba_id, intentos, orden, alturas, por_serie) SELECT $2::int, prueba_id, intentos, orden, '{}', por_serie FROM categoria_pruebas WHERE categoria_id=$1::int`,
         [c.id, nc.id]
       );
     }
@@ -633,7 +640,7 @@ async function apiJuez(req, env, ruta) {
     const pruebas = await sql(
       env,
       `SELECT cp.id AS cp_id, p.id AS prueba_id, p.nombre, p.medida, COALESCE(cp.intentos, p.intentos) AS intentos,
-              array_to_string(cp.alturas, ',') AS alturas_txt
+              array_to_string(cp.alturas, ',') AS alturas_txt, cp.por_serie
          FROM categoria_pruebas cp JOIN pruebas p ON p.id=cp.prueba_id WHERE cp.categoria_id=$1::int ORDER BY cp.orden, cp.id`,
       [cat.id]
     );
@@ -653,7 +660,12 @@ async function apiJuez(req, env, ruta) {
          FROM marcas m JOIN inscripciones i ON i.id=m.inscripcion_id WHERE i.categoria_id=$1::int`,
       [cat.id]
     );
-    return json({ competicion: comp, categoria: cat, pruebas, inscritos, marcas, generado: new Date().toISOString() });
+    const series = await sql(
+      env,
+      `SELECT s.categoria_prueba_id, s.inscripcion_id, s.serie, s.calle FROM series s JOIN categoria_pruebas cp ON cp.id=s.categoria_prueba_id WHERE cp.categoria_id=$1::int ORDER BY s.serie, s.calle`,
+      [cat.id]
+    );
+    return json({ competicion: comp, categoria: cat, pruebas, inscritos, marcas, series, generado: new Date().toISOString() });
   }
 
   if (ruta === 'buscar' && metodo === 'GET') {
@@ -802,6 +814,48 @@ async function apiJuez(req, env, ruta) {
       [cat.id, '{' + ids.join(',') + '}']
     );
     return json({ ok: true });
+  }
+
+  if (ruta === 'series' && metodo === 'PUT') {
+    exigirAbierta(comp);
+    const b = await cuerpo(req);
+    const cpId = entero(b.categoria_prueba_id, { min: 1, campo: 'prueba', nulo: false });
+    const cp = await uno(
+      env,
+      `SELECT cp.id, cp.categoria_id, p.medida, c.competicion_id FROM categoria_pruebas cp JOIN pruebas p ON p.id=cp.prueba_id JOIN categorias c ON c.id=cp.categoria_id WHERE cp.id=$1::int`,
+      [cpId]
+    );
+    if (!cp || cp.competicion_id !== comp.id) throw new HttpError(404, 'Prueba no encontrada en esta competición');
+    if (cp.medida !== 'tiempo') throw new HttpError(400, 'Las series son para carreras');
+    if (b.por_serie !== undefined) await sql(env, `UPDATE categoria_pruebas SET por_serie=$2::int WHERE id=$1::int`, [cpId, entero(b.por_serie, { min: 2, max: 12, campo: 'niños por serie' })]);
+    const nuevas = (Array.isArray(b.asignaciones) ? b.asignaciones : []).map((x) => ({
+      inscripcion_id: entero(x.inscripcion_id, { min: 1, campo: 'inscripción', nulo: false }),
+      serie: entero(x.serie, { min: 1, max: 99, campo: 'serie', nulo: false }),
+      calle: entero(x.calle, { min: 1, max: 20, campo: 'calle', nulo: false }),
+    }));
+    const inscritos = new Set((await sql(env, `SELECT id FROM inscripciones WHERE categoria_id=$1::int`, [cp.categoria_id])).map((r) => r.id));
+    for (const n of nuevas) if (!inscritos.has(n.inscripcion_id)) throw new HttpError(400, 'Hay un niño que no es de esta categoría');
+    const actuales = b.reemplazar ? [] : await sql(env, `SELECT inscripcion_id, serie, calle FROM series WHERE categoria_prueba_id=$1::int`, [cpId]);
+    const final = new Map(actuales.map((r) => [r.inscripcion_id, r]));
+    for (const n of nuevas) final.set(n.inscripcion_id, n);
+    const ocupadas = new Set();
+    for (const r of final.values()) {
+      const k = r.serie + '-' + r.calle;
+      if (ocupadas.has(k)) throw new HttpError(409, `La calle ${r.calle} de la serie ${r.serie} ya está ocupada`);
+      ocupadas.add(k);
+    }
+    if (nuevas.length) {
+      await sql(
+        env,
+        `INSERT INTO series (categoria_prueba_id, inscripcion_id, serie, calle)
+         SELECT $1::int, x.i, x.s, x.c FROM unnest($2::int[], $3::int[], $4::int[]) AS x(i, s, c)
+         ON CONFLICT (categoria_prueba_id, inscripcion_id) DO UPDATE SET serie = EXCLUDED.serie, calle = EXCLUDED.calle`,
+        [cpId, '{' + nuevas.map((n) => n.inscripcion_id).join(',') + '}', '{' + nuevas.map((n) => n.serie).join(',') + '}', '{' + nuevas.map((n) => n.calle).join(',') + '}']
+      );
+    }
+    if (b.reemplazar) await sql(env, `DELETE FROM series WHERE categoria_prueba_id=$1::int AND NOT (inscripcion_id = ANY($2::int[]))`, [cpId, '{' + nuevas.map((n) => n.inscripcion_id).join(',') + '}']);
+    if (b.quitar) await sql(env, `DELETE FROM series WHERE categoria_prueba_id=$1::int AND inscripcion_id=$2::int`, [cpId, entero(b.quitar, { min: 1, campo: 'inscripción', nulo: false })]);
+    return json({ ok: true, series: await sql(env, `SELECT categoria_prueba_id, inscripcion_id, serie, calle FROM series WHERE categoria_prueba_id=$1::int ORDER BY serie, calle`, [cpId]) });
   }
 
   if (ruta === 'alturas' && metodo === 'PUT') {

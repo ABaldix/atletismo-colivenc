@@ -106,6 +106,20 @@ input.ent:focus,select.ent:focus{outline:none;border-color:var(--azul);box-shado
 .grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
 .t-gr{min-height:76px;font-size:30px;font-weight:900;flex-direction:column;gap:0;line-height:1}
 .t-gr small{font-size:12px;font-weight:700;margin-top:4px}
+.res.tocable{cursor:pointer}
+.res.abierto{border-radius:12px 12px 0 0;margin-bottom:0}
+.res .flecha{color:var(--suave);font-size:14px;width:14px;text-align:center;flex:none}
+.det-int{background:#fff;border-top:1px dashed var(--borde);border-radius:0 0 12px 12px;padding:10px 12px 12px;margin-bottom:6px;box-shadow:var(--sombra)}
+.casillas{display:flex;flex-wrap:wrap;gap:6px}
+.casilla{min-width:58px;padding:5px 8px;border-radius:10px;background:#f4f6fa;border:1.5px solid var(--borde);text-align:center;display:flex;flex-direction:column;align-items:center;gap:2px}
+.casilla b{font-size:15px;font-variant-numeric:tabular-nums}
+.casilla.mejor{background:var(--azul-claro);border-color:var(--azul)}
+.casilla.mejor b{color:var(--azul2)}
+.casilla.nul b{color:var(--rojo)}
+.casilla.vacia b{color:#b6c0cc}
+.chips-int{display:flex;gap:3px}
+.ch{width:20px;height:20px;border-radius:6px;font-size:12px;font-weight:900;display:inline-flex;align-items:center;justify-content:center;color:#fff}
+.ch.o{background:var(--verde)}.ch.x{background:var(--rojo)}.ch.p{background:#9aa6b5}
 #toast{position:fixed;left:50%;top:calc(64px + env(safe-area-inset-top));transform:translateX(-50%) translateY(-220%);background:#17202c;color:#fff;padding:12px 18px;border-radius:12px;z-index:60;transition:transform .2s,opacity .2s;max-width:92vw;font-weight:600;box-shadow:0 6px 20px rgba(0,0,0,.25)}
 #toast{opacity:0;pointer-events:none}
 #toast.ver{transform:translateX(-50%) translateY(0);opacity:1}
@@ -403,7 +417,24 @@ const Nucleo = (() => {
     return { terminado: true };
   }
 
-  return { turnoIntentos, turnoAltura, fmtTiempo, fmtMarca, leerMarca, resumen, clasificarPrueba, clasificacionGeneral, TEXTO_TIPO, infoAltura, RE_ALTURA, textoAltura, puntosDe, cfgPuntos };
+
+  // Reparte una lista en series equilibradas de como mucho «max» (10 niños, máx. 8 -> 5 + 5)
+  function hacerSeries(lista, max) {
+    const n = lista.length;
+    if (!n) return [];
+    const num = Math.ceil(n / max);
+    const base = Math.floor(n / num);
+    const resto = n % num;
+    const r = [];
+    let k = 0;
+    for (let s = 1; s <= num; s++) {
+      const tam = base + (s <= resto ? 1 : 0);
+      for (let c = 1; c <= tam; c++) r.push({ item: lista[k++], serie: s, calle: c });
+    }
+    return r;
+  }
+
+  return { hacerSeries, turnoIntentos, turnoAltura, fmtTiempo, fmtMarca, leerMarca, resumen, clasificarPrueba, clasificacionGeneral, TEXTO_TIPO, infoAltura, RE_ALTURA, textoAltura, puntosDe, cfgPuntos };
 })();
 if (typeof module !== 'undefined') module.exports = Nucleo;
 
@@ -501,7 +532,9 @@ const nombreCompleto = (a) => [a.nombre, a.apellidos].filter(Boolean).join(' ');
 //  Hoja inferior (modal)
 // ---------------------------------------------------------------------
 let alCerrarHoja = null;
+let generacionHoja = 0;
 function abrirHoja(html, alCerrar) {
+  generacionHoja++;
   const h = $('#hoja');
   h.innerHTML = '<div class="asa"></div>' + html;
   $('#fondo-hoja').style.display = 'block';
@@ -516,8 +549,9 @@ function cerrarHoja() {
   $('#fondo-hoja').style.display = 'none';
   const f = alCerrarHoja;
   alCerrarHoja = null;
+  const gen = generacionHoja;
   setTimeout(() => {
-    if (!h.classList.contains('abierta')) h.innerHTML = '';
+    if (gen === generacionHoja && !h.classList.contains('abierta')) h.innerHTML = '';
   }, 250);
   if (f) f();
 }
@@ -639,31 +673,73 @@ function prepararDatos(d) {
   }
   const atletasDe = (catId) => d.atletas.filter((a) => a.categoria_id === catId).map((a) => ({ ...a, id: a.inscripcion_id }));
   const marcasDe = (a, p) => marcasPor.get(a.id + '|' + p.cp_id) || [];
-  return { atletasDe, marcasDe };
+  const seriesPor = new Map((d.series || []).map((x) => [x.inscripcion_id + '|' + x.categoria_prueba_id, x]));
+  const serieDe = (a, p) => seriesPor.get(a.id + '|' + p.cp_id) || null;
+  return { atletasDe, marcasDe, serieDe };
 }
 
 const filaPos = (p) => `<div class="pos ${p && p <= 3 ? 'p' + p : ''}">${p || '–'}</div>`;
 
-function htmlPrueba(atletas, p, marcasDe, medallas, buscar, cfg) {
+// Casillas de intentos (como en las hojas oficiales): una por intento, la mejor resaltada.
+// En altura: una casilla por altura con sus O / X / –.
+function casillasIntentos(p, ms, mejor) {
+  if (p.medida === 'altura') {
+    const info = N.infoAltura(ms);
+    if (!info.alts.length) return '<div class="peq suave">Sin saltos todavía</div>';
+    return `<div class="casillas">${info.alts
+      .map((f) => {
+        const chips = f.detalle
+          .split('')
+          .map((c) => `<span class="ch ${c === 'O' ? 'o' : c === 'X' ? 'x' : 'p'}">${c === '-' ? '–' : c}</span>`)
+          .join('');
+        return `<div class="casilla ${info.mejor !== null && Math.abs(f.altura - info.mejor) < 1e-9 ? 'mejor' : ''}"><b>${f.altura.toFixed(2)}</b><span class="chips-int">${chips}</span></div>`;
+      })
+      .join('')}</div>`;
+  }
+  const porIntento = new Map(ms.map((m) => [m.intento, m]));
+  let marcada = false;
+  return `<div class="casillas">${Array.from({ length: p.intentos }, (_, k) => {
+    const m = porIntento.get(k + 1);
+    let txt = '·';
+    let cls = '';
+    if (m) {
+      if (m.estado === 'valida') {
+        txt = N.fmtMarca(m.valor, p.medida, false);
+        if (!marcada && mejor !== null && Math.abs(Number(m.valor) - mejor) < 1e-9) {
+          cls = 'mejor';
+          marcada = true;
+        }
+      } else {
+        txt = m.estado === 'nulo' ? 'X' : m.estado === 'no_presentado' ? 'NP' : 'DQ';
+        cls = 'nul';
+      }
+    }
+    return `<div class="casilla ${cls} ${m ? '' : 'vacia'}"><span class="minitxt">${k >= 3 ? 'Mejora ' : ''}${k + 1}º</span><b>${esc(txt)}</b></div>`;
+  }).join('')}</div>`;
+}
+
+function htmlPrueba(atletas, p, marcasDe, medallas, buscar, cfg, op = {}) {
   const cl = N.clasificarPrueba(atletas, (a) => marcasDe(a, p), p.medida, cfg);
   if (!cl.length) return '<div class="vacio">Aún no hay niños inscritos.</div>';
   const hayAlgo = cl.some((f) => f.r.tipo !== 'pendiente');
+  const conDetalle = p.medida === 'altura' || p.intentos > 1;
   return (
     (hayAlgo ? '' : '<div class="aviso info">Esta prueba todavía no ha empezado.</div>') +
+    (conDetalle && hayAlgo && !op.imprimir ? `<div class="fila no-imp" style="justify-content:flex-end;margin-bottom:8px"><button class="btn mini" data-detalles="1">${op.detalles ? 'Cerrar detalles' : 'Ver detalles'}</button></div>` : '') +
     cl
       .map((f) => {
         const ms = marcasDe(f.atleta, p).slice().sort((a, b) => a.intento - b.intento);
-        const det =
-          p.medida === 'altura'
-            ? esc(N.textoAltura(ms))
-            : p.intentos > 1 && ms.length
-            ? ms.map((m) => (m.estado === 'valida' ? N.fmtMarca(m.valor, p.medida, false) : m.estado === 'nulo' ? 'X' : m.estado === 'no_presentado' ? 'NP' : 'DQ')).join(' · ')
-            : '';
+        const k = `${p.cp_id}:${f.atleta.id}`;
+        const abierto = conDetalle && (op.detalles || (op.abiertos && op.abiertos.has(k)));
+        const sc = op.serieDe ? op.serieDe(f.atleta, p) : null;
+        const det = sc ? `Serie ${sc.serie} · calle ${sc.calle}` : '';
         const marca = f.r.tipo === 'marca' ? N.fmtMarca(f.r.valor, p.medida) : N.TEXTO_TIPO[f.r.tipo];
         const res = buscar && normaliza(f.atleta.nombre).includes(buscar);
-        return `<div class="res ${res ? 'resaltado' : ''}">${medallas ? filaPos(f.puesto) : filaPos(f.puesto)}
+        return `<div class="res ${res ? 'resaltado' : ''} ${conDetalle ? 'tocable' : ''} ${abierto ? 'abierto' : ''}" ${conDetalle ? `data-abrir="${k}"` : ''}>${filaPos(f.puesto)}
           <div class="crece"><div class="nom">${esc(f.atleta.nombre)}${f.atleta.dorsal ? ` <span class="minitxt">#${esc(f.atleta.dorsal)}</span>` : ''}</div>${det ? `<div class="det">${det}</div>` : ''}</div>
-          <div style="text-align:right"><div class="marca ${f.r.tipo !== 'marca' ? 'suave' : ''}" style="${f.r.tipo !== 'marca' ? 'font-size:13px;font-weight:600' : ''}">${esc(marca)}</div>${cfg && f.puntos ? `<div class="det" style="font-weight:700;color:var(--azul2)">${f.puntos} pts</div>` : ''}</div></div>`;
+          <div style="text-align:right"><div class="marca ${f.r.tipo !== 'marca' ? 'suave' : ''}" style="${f.r.tipo !== 'marca' ? 'font-size:13px;font-weight:600' : ''}">${esc(marca)}</div>${cfg && f.puntos ? `<div class="det" style="font-weight:700;color:var(--azul2)">${f.puntos} pts</div>` : ''}</div>
+          ${conDetalle ? `<span class="flecha no-imp">${abierto ? '▴' : '▾'}</span>` : ''}</div>
+          ${abierto ? `<div class="det-int">${casillasIntentos(p, ms, f.r.tipo === 'marca' ? f.r.valor : null)}</div>` : ''}`;
       })
       .join('')
   );
@@ -706,6 +782,8 @@ async function vistaDirecto(id) {
   let datos = null;
   let ultima = null;
   let buscar = '';
+  const abiertos = new Set();
+  let detalles = false;
 
   async function cargar() {
     try {
@@ -735,13 +813,13 @@ async function vistaDirecto(id) {
     const tabs = [...(conGeneral ? [{ k: 'g', t: '🏆 General' }] : []), ...cat.pruebas.map((p) => ({ k: 'p' + p.cp_id, t: p.nombre }))];
     if (!tabs.find((t) => t.k === estado.tab)) estado.tab = tabs[0] && tabs[0].k;
     LS.set('directo_sel_' + id, estado);
-    const { atletasDe, marcasDe } = prepararDatos(d);
+    const { atletasDe, marcasDe, serieDe } = prepararDatos(d);
     const atletas = atletasDe(cat.id);
     let cuerpoHtml = '<div class="vacio">Esta categoría aún no tiene pruebas.</div>';
     if (estado.tab === 'g') cuerpoHtml = htmlGeneral(cat, atletas, marcasDe, buscar);
     else if (estado.tab) {
       const p = cat.pruebas.find((x) => 'p' + x.cp_id === estado.tab);
-      cuerpoHtml = htmlPrueba(atletas, p, marcasDe, cat.clasificacion !== 'general', buscar, N.cfgPuntos(cat));
+      cuerpoHtml = htmlPrueba(atletas, p, marcasDe, cat.clasificacion !== 'general', buscar, N.cfgPuntos(cat), { abiertos, detalles, serieDe });
     }
     const enDirecto = d.competicion.estado === 'en_curso';
     const yBuscar = document.activeElement && document.activeElement.id === 'buscar';
@@ -777,12 +855,20 @@ async function vistaDirecto(id) {
       ${resumenBusqueda}
       <div class="chips">${d.categorias.map((c) => `<button class="chip ${c.id === cat.id ? 'on' : ''}" data-cat="${c.id}">${esc(c.nombre)}${c.sexo !== 'mixto' ? ' ' + (c.sexo === 'masculino' ? '♂' : '♀') : ''}</button>`).join('')}</div>
       <div class="chips">${tabs.map((t) => `<button class="chip ${t.k === estado.tab ? 'on' : ''}" data-tab="${t.k}">${esc(t.t)}</button>`).join('')}</div>
-      <div class="peq suave" style="margin:0 0 8px">${esc(cat.nombre)} · ${esc(anios(cat))} · ${SEXO[cat.sexo]} · ${atletas.length} niño(s)</div>
+      <div class="peq suave" style="margin:0 0 8px">${esc(cat.nombre)}${anios(cat) ? ' · ' + esc(anios(cat)) : ''} · ${SEXO[cat.sexo]} · ${atletas.length} niño(s)</div>
       ${cuerpoHtml}
       <div class="peq suave no-imp" style="text-align:center;margin-top:16px">${ultima ? 'Actualizado a las ' + ultima.toLocaleTimeString('es-ES') : 'Sin conexión: mostrando lo último guardado'}${enDirecto ? ' · se actualiza solo' : ''}</div>
       <div class="fila no-imp" style="margin-top:12px"><button class="btn crece" id="compartir">📤 Compartir enlace</button><a class="btn crece" href="#/directo/${id}/imprimir">🖨️ Imprimir</a></div>`;
     $$('[data-cat]').forEach((b) => b.addEventListener('click', () => ((estado.cat = +b.dataset.cat), (estado.tab = null), pintar())));
     $$('[data-tab]').forEach((b) => b.addEventListener('click', () => ((estado.tab = b.dataset.tab), pintar())));
+    $$('[data-abrir]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const k = b.dataset.abrir;
+        abiertos.has(k) ? abiertos.delete(k) : abiertos.add(k);
+        pintar();
+      })
+    );
+    $$('[data-detalles]').forEach((b) => b.addEventListener('click', () => ((detalles = !detalles), abiertos.clear(), pintar())));
     const inp = $('#buscar');
     inp.addEventListener('input', () => {
       buscar = normaliza(inp.value.trim());
@@ -828,14 +914,14 @@ async function vistaImprimir(id) {
   } catch (e) {
     return (app.innerHTML = `<div class="aviso mal">${esc(e.message)}</div>`);
   }
-  const { atletasDe, marcasDe } = prepararDatos(d);
+  const { atletasDe, marcasDe, serieDe } = prepararDatos(d);
   let html = `<div class="no-imp fila" style="margin-bottom:12px"><button class="btn prim crece" onclick="window.print()">🖨️ Imprimir o guardar en PDF</button></div>
     <h2 style="margin:0">${esc(d.competicion.nombre)}</h2><p class="suave">${esc(CLUB)} · ${esc(fechaBonita(d.competicion.fecha))}${d.competicion.lugar ? ' · ' + esc(d.competicion.lugar) : ''}</p>`;
   for (const cat of d.categorias) {
     const atletas = atletasDe(cat.id);
     html += `<section class="imp-cat"><h2>${esc(cat.nombre)} <span class="suave peq">${esc(anios(cat))} · ${SEXO[cat.sexo]}</span></h2>`;
     if (cat.clasificacion !== 'prueba' && cat.pruebas.length > 1) html += `<h3>🏆 Clasificación general</h3>` + htmlGeneral(cat, atletas, marcasDe, '');
-    for (const p of cat.pruebas) html += `<h3 style="margin-top:14px">${esc(p.nombre)}</h3>` + htmlPrueba(atletas, p, marcasDe, true, '', N.cfgPuntos(cat));
+    for (const p of cat.pruebas) html += `<h3 style="margin-top:14px">${esc(p.nombre)}</h3>` + htmlPrueba(atletas, p, marcasDe, true, '', N.cfgPuntos(cat), { detalles: true, imprimir: true, serieDe });
     html += '</section>';
   }
   app.innerHTML = html;
@@ -1302,7 +1388,7 @@ async function vistaJuezCategorias() {
               .map(
                 (c) => `<a class="opcion-grande" href="#/juez/cat/${c.id}" style="padding:14px">
           <span class="ico" style="font-size:16px;font-weight:800;color:var(--azul2)">${esc(c.nombre.slice(0, 3).toUpperCase())}</span>
-          <span class="crece"><b>${esc(c.nombre)}</b><span class="peq suave">${esc(anios(c))} · ${SEXO[c.sexo]} · ${c.n_inscritos || 0} niño(s)</span><br><span class="peq">${c.pruebas.map((p) => esc(p.nombre)).join(' · ') || '<i>sin pruebas</i>'}</span></span></a>`
+          <span class="crece"><b>${esc(c.nombre)}</b><span class="peq suave">${anios(c) ? esc(anios(c)) + ' · ' : ''}${SEXO[c.sexo]} · ${c.n_inscritos || 0} niño(s)</span><br><span class="peq">${c.pruebas.map((p) => esc(p.nombre)).join(' · ') || '<i>sin pruebas</i>'}</span></span></a>`
               )
               .join('')
           : '<div class="vacio">El admin todavía no ha creado categorías en esta competición.</div>'
@@ -1408,11 +1494,16 @@ async function vistaJuezCategoria(catId, tabInicial) {
         .join('');
     } else {
       const p = v.pruebas.find((x) => 'p' + x.cp_id === tab);
+      const esCarrera = p.medida === 'tiempo';
+      const modoS = esCarrera ? LS.get('juez_modo_' + p.cp_id, 'series') : null;
+      if (esCarrera)
+        html += `<div class="grid2" style="margin-bottom:10px"><button class="btn mini ${modoS === 'series' ? 'prim' : ''}" data-modo="series">⏱ Por series</button><button class="btn mini ${modoS === 'lista' ? 'prim' : ''}" data-modo="lista">📋 Lista completa</button></div>`;
       const usaT = p.medida === 'altura' || p.intentos > 1;
       const modoP = usaT ? LS.get('juez_modo_' + p.cp_id, 'turnos') : 'lista';
       if (usaT)
         html += `<div class="grid2" style="margin-bottom:10px"><button class="btn mini ${modoP === 'turnos' ? 'prim' : ''}" data-modo="turnos">▶ Por turnos</button><button class="btn mini ${modoP === 'lista' ? 'prim' : ''}" data-modo="lista">📋 Lista completa</button></div>`;
-      if (modoP === 'turnos') html += htmlTurno(v, p) + `<button class="btn blq" id="anadir" style="margin-top:12px">＋ Añadir niño que llega tarde</button>`;
+      if (modoS === 'series') html += htmlSeries(v, p) + `<button class="btn blq" id="anadir" style="margin-top:12px">＋ Añadir niño que llega tarde</button>`;
+      else if (modoP === 'turnos') html += htmlTurno(v, p) + `<button class="btn blq" id="anadir" style="margin-top:12px">＋ Añadir niño que llega tarde</button>`;
       else if (p.medida === 'altura') html += htmlAlturaJuez(v, p) + `<button class="btn blq" id="anadir" style="margin-top:12px">＋ Añadir niño que llega tarde</button>`;
       else {
       const p = v.pruebas.find((x) => 'p' + x.cp_id === tab);
@@ -1477,7 +1568,9 @@ async function vistaJuezCategoria(catId, tabInicial) {
       })
     );
     const modoActual = pa && (pa.medida === 'altura' || pa.intentos > 1) ? LS.get('juez_modo_' + pa.cp_id, 'turnos') : 'lista';
-    if (pa && modoActual === 'turnos') enlazarTurno(v, pa);
+    const modoSerie = pa && pa.medida === 'tiempo' ? LS.get('juez_modo_' + pa.cp_id, 'series') : null;
+    if (modoSerie === 'series') enlazarSeries(v, pa);
+    else if (pa && modoActual === 'turnos') enlazarTurno(v, pa);
     else if (pa && pa.medida === 'altura') enlazarAlturaJuez(v, pa);
     // orden de actuación
     const bo = $('#ordenar');
@@ -1505,6 +1598,288 @@ async function vistaJuezCategoria(catId, tabInicial) {
           aviso(x.message, 4000);
         }
       });
+  }
+
+  // ---------------- SERIES (carreras) ----------------
+  function seriesDe(v, p) {
+    const asig = (v.series || []).filter((x) => x.categoria_prueba_id === p.cp_id);
+    const porRef = new Map(asig.map((x) => ['i' + x.inscripcion_id, x]));
+    const grupos = new Map();
+    for (const x of asig) {
+      const a = v.inscritos.find((y) => y.ref === 'i' + x.inscripcion_id);
+      if (!a) continue;
+      if (!grupos.has(x.serie)) grupos.set(x.serie, []);
+      grupos.get(x.serie).push({ a, calle: x.calle });
+    }
+    for (const g of grupos.values()) g.sort((m, n) => m.calle - n.calle);
+    const sin = v.inscritos.filter((a) => !porRef.has(a.ref));
+    return { grupos: [...grupos.entries()].sort((m, n) => m[0] - n[0]), sin, porRef };
+  }
+  const tieneResultado = (v, a, p) => celdasDe(v, a.ref, p).length > 0;
+  // Calles disponibles en la pista para esta prueba (0 = todos juntos, sin calles)
+  const callesDisp = (p) => LS.get('juez_calles_' + p.cp_id, p.por_serie ?? 8);
+  const tamSerie = (p) => callesDisp(p) || 99;
+
+  function htmlSeries(v, p) {
+    if (!v.inscritos.length) return '<div class="vacio">Primero añade a los niños.</div>';
+    const { grupos, sin } = seriesDe(v, p);
+    const C = callesDisp(p);
+    const K = tamSerie(p);
+    const selK = `<select class="ent" id="s-tam" style="width:auto;min-height:40px;font-size:15px"><option value="0" ${C === 0 ? 'selected' : ''}>Todos juntos</option>${[3, 4, 5, 6, 7, 8, 9, 10, 12].map((n) => `<option value="${n}" ${n === C ? 'selected' : ''}>${n} calles</option>`).join('')}</select>`;
+    if (!grupos.length) {
+      const prev = N.hacerSeries(v.inscritos, K);
+      const nS = prev.length ? prev[prev.length - 1].serie : 0;
+      const tams = [...new Set(prev.map((x) => x.serie))].map((sn) => prev.filter((x) => x.serie === sn).length);
+      return `<div class="tarjeta" style="text-align:center"><h3>Series de ${esc(p.nombre)}</h3>
+        <p class="suave">${v.inscritos.length} niños</p>
+        <div class="fila" style="justify-content:center;margin-bottom:10px"><span>Calles disponibles</span>${selK}</div>
+        <div class="aviso info peq">${C === 0 ? 'Corren <b>todos juntos</b> en una sola salida' : `En automático saldrán <b>${nS} serie${nS > 1 ? 's' : ''}</b> (${tams.join(' + ')} niños), por orden de actuación`}</div>
+        <div class="grid2"><button class="btn prim" id="s-hacer">⚡ Automático</button><button class="btn" id="s-manual">✋ Manual</button></div></div>`;
+    }
+    const primeraPend = grupos.find(([, g]) => g.some((x) => !tieneResultado(v, x.a, p)));
+    let html = '';
+    for (const [num, g] of grupos) {
+      const hechos = g.filter((x) => tieneResultado(v, x.a, p)).length;
+      const actual = primeraPend && primeraPend[0] === num;
+      html += `<div class="tarjeta" style="${actual ? 'border:2px solid var(--azul)' : ''}">
+        <div class="fila"><b class="crece">Serie ${num}</b>${hechos === g.length ? '<span class="etq verde">✓ Terminada</span>' : actual ? '<span class="etq">Siguiente</span>' : `<span class="etq gris">${hechos}/${g.length}</span>`}</div>
+        ${g
+          .map((x) => {
+            const r = N.resumen(celdasDe(v, x.a.ref, p), p.medida);
+            const txt = r.tipo === 'marca' ? N.fmtMarca(r.valor, p.medida) : r.tipo === 'pendiente' ? '' : N.TEXTO_TIPO[r.tipo];
+            const cs = celdasDe(v, x.a.ref, p);
+            const pend = cs.some((c) => c.pendiente);
+            return `<div class="fila" style="padding:7px 0;border-bottom:1px solid #eef1f5"><span class="etq gris" style="min-width:58px;text-align:center">Calle ${x.calle}</span>
+              <span class="crece nom">${esc(nombreCompleto(x.a))}</span><b style="font-variant-numeric:tabular-nums">${esc(txt)}</b>${pend ? '⏳' : ''}
+              <button class="btn mini" data-mover="${esc(x.a.ref)}" title="Cambiar de serie">⇄</button></div>`;
+          })
+          .join('')}
+        <button class="btn ${actual ? 'prim' : ''} blq" data-apuntar-serie="${num}" style="margin-top:10px">${hechos === g.length ? '✏️ Corregir tiempos' : '⏱ Apuntar serie ' + num}</button></div>`;
+    }
+    if (sin.length) {
+      html += `<div class="tarjeta" style="border:2px dashed var(--naranja)"><b>Sin serie (${sin.length})</b>
+        <div class="peq suave" style="margin:4px 0 8px">${sin.map((a) => esc(nombreCompleto(a))).join(', ')}</div>
+        <button class="btn prim blq" id="s-colocar">Colocarlos en las series</button></div>`;
+    }
+    html += `<div class="tarjeta"><div class="fila" style="margin-bottom:8px"><span class="peq suave crece">Calles disponibles</span>${selK}</div>
+      <div class="grid2"><button class="btn mini" id="s-rehacer">⚡ Rehacer automático</button><button class="btn mini" id="s-manual">✋ Cambiar a mano</button></div></div>`;
+    return html;
+  }
+
+  async function guardarSeries(p, cuerpoPet, ok) {
+    if (!navigator.onLine) return aviso('Para hacer o cambiar las series hace falta conexión (los tiempos sí se pueden apuntar sin ella).', 4500);
+    try {
+      const r = await api('juez/series', { method: 'PUT', token: s.token, body: { categoria_prueba_id: p.cp_id, ...cuerpoPet } });
+      const c = cacheCat(catId);
+      c.series = (c.series || []).filter((x) => x.categoria_prueba_id !== p.cp_id).concat(r.series);
+      guardarCacheCat(catId, c);
+      if (ok) aviso(ok);
+      pintar();
+    } catch (x) {
+      aviso(x.red ? 'Sin conexión' : x.message, 4500);
+    }
+  }
+
+  function enlazarSeries(v, p) {
+    const sk = $('#s-tam');
+    if (sk) sk.addEventListener('change', () => (LS.set('juez_calles_' + p.cp_id, +sk.value), pintar()));
+    const bm = $('#s-manual');
+    if (bm) bm.addEventListener('click', () => hojaSeriesManual(v, p));
+    const hacer = (lista) => {
+      const pend = lista.filter((a) => a.ref[0] !== 'i');
+      if (pend.length) return aviso('Hay niños que aún no se han enviado (⏳). Espera a que se guarden.', 4000);
+      const asig = N.hacerSeries(lista, tamSerie(p)).map((x) => ({ inscripcion_id: +x.item.ref.slice(1), serie: x.serie, calle: x.calle }));
+      guardarSeries(p, { reemplazar: true, ...(callesDisp(p) ? { por_serie: callesDisp(p) } : {}), asignaciones: asig }, '✓ Series hechas');
+    };
+    const bh = $('#s-hacer');
+    if (bh) bh.addEventListener('click', () => hacer(v.inscritos));
+    const br = $('#s-rehacer');
+    if (br)
+      br.addEventListener('click', async () => {
+        if (!(await confirmar('¿Rehacer las series?', 'Se volverán a repartir todos los niños según el orden de actuación. Los tiempos ya apuntados no se borran.', { si: 'Rehacer' }))) return pintar();
+        hacer(v.inscritos);
+      });
+    const bc = $('#s-colocar');
+    if (bc)
+      bc.addEventListener('click', () => {
+        const { grupos, sin } = seriesDe(v, p);
+        const K = tamSerie(p);
+        const listos = sin.filter((a) => a.ref[0] === 'i');
+        if (!listos.length) return aviso('Espera a que se guarden los niños nuevos (⏳).');
+        const asig = [];
+        let [num, g] = grupos[grupos.length - 1];
+        let ocupadas = new Set(g.map((x) => x.calle));
+        for (const a of listos) {
+          if (ocupadas.size >= K || grupos.find(([n]) => n === num)[1].some((x) => tieneResultado(v, x.a, p))) {
+            num = num + 1;
+            ocupadas = new Set();
+            grupos.push([num, []]);
+          }
+          let calle = 1;
+          while (ocupadas.has(calle)) calle++;
+          ocupadas.add(calle);
+          asig.push({ inscripcion_id: +a.ref.slice(1), serie: num, calle });
+        }
+        guardarSeries(p, { asignaciones: asig }, '✓ Colocados');
+      });
+    $$('[data-mover]').forEach((b) => b.addEventListener('click', () => hojaMoverSerie(v, p, b.dataset.mover)));
+    $$('[data-apuntar-serie]').forEach((b) => b.addEventListener('click', () => hojaSerie(p.cp_id, +b.dataset.apuntarSerie)));
+  }
+
+  // Montar las series a mano: se toca una calle (opcional) y luego al niño
+  function hojaSeriesManual(v, p) {
+    if (v.inscritos.some((a) => a.ref[0] !== 'i')) return aviso('Hay niños que aún no se han enviado (⏳). Espera a que se guarden.', 4000);
+    const C = callesDisp(p);
+    const max = C || 99;
+    const { grupos } = seriesDe(v, p);
+    // series[k] = Map(calle -> ref)
+    let series = grupos.length ? grupos.map(([, g]) => new Map(g.map((x) => [x.calle, x.a.ref]))) : [new Map()];
+    let cur = 0;
+    let calleSel = null;
+    const nombre = (ref) => v.inscritos.find((a) => a.ref === ref).nombre;
+    const asignados = () => new Set(series.flatMap((m) => [...m.values()]));
+    const dibujar = () => {
+      const m = series[cur];
+      const usados = asignados();
+      const libres = v.inscritos.filter((a) => !usados.has(a.ref));
+      const ncalles = C ? C : Math.max(m.size + 1, ...[...m.keys()], 1);
+      const h = abrirHoja(`<h3>Series a mano · ${esc(p.nombre)}</h3>
+        <p class="peq suave" style="margin-top:0">${C ? C + ' calles disponibles' : 'Todos juntos (sin límite de calles)'}. Toca un niño para ponerlo en la primera calle libre, o toca antes una calle para elegirla.</p>
+        <div class="chips">${series.map((_, k) => `<button class="chip ${k === cur ? 'on' : ''}" data-ser="${k}">Serie ${k + 1} (${series[k].size})</button>`).join('')}<button class="chip" id="mn-nueva" style="border-style:dashed">＋ Serie</button></div>
+        ${Array.from({ length: ncalles }, (_, i) => {
+          const c = i + 1;
+          const ref = m.get(c);
+          return `<div class="fila" style="padding:6px 0;border-bottom:1px solid #eef1f5"><button class="btn mini ${calleSel === c ? 'prim' : ''}" data-calle="${c}" style="min-width:76px">Calle ${c}</button>
+            <span class="crece nom">${ref ? esc(nombre(ref)) : '<span class="suave">—</span>'}</span>${ref ? `<button class="btn mini peligro" data-quitar="${c}">✕</button>` : ''}</div>`;
+        }).join('')}
+        <div class="peq suave" style="margin:12px 0 6px">Sin serie (${libres.length}):</div>
+        <div class="fila envolver">${libres.map((a) => `<button class="chip" data-nino="${esc(a.ref)}">${esc(a.nombre)}</button>`).join('') || '<span class="peq">Todos colocados ✓</span>'}</div>
+        <button class="btn mini blq" id="mn-vaciar" style="margin-top:14px">Empezar de cero</button>
+        <div class="grid2" style="margin-top:8px"><button class="btn" id="mn-cancelar">Cancelar</button><button class="btn prim" id="mn-guardar">Guardar series</button></div>`, pintar);
+      $('#mn-vaciar', h).addEventListener('click', () => ((series = [new Map()]), (cur = 0), (calleSel = null), dibujar()));
+      $$('[data-ser]', h).forEach((b) => b.addEventListener('click', () => ((cur = +b.dataset.ser), (calleSel = null), dibujar())));
+      $('#mn-nueva', h).addEventListener('click', () => (series.push(new Map()), (cur = series.length - 1), (calleSel = null), dibujar()));
+      $$('[data-calle]', h).forEach((b) => b.addEventListener('click', () => ((calleSel = calleSel === +b.dataset.calle ? null : +b.dataset.calle), dibujar())));
+      $$('[data-quitar]', h).forEach((b) => b.addEventListener('click', () => (series[cur].delete(+b.dataset.quitar), dibujar())));
+      $$('[data-nino]', h).forEach((b) =>
+        b.addEventListener('click', () => {
+          const m2 = series[cur];
+          let c = calleSel;
+          if (!c) {
+            c = 1;
+            while (m2.has(c)) c++;
+          }
+          if (c > max) return aviso(`La serie ${cur + 1} está llena (${max} calles). Crea otra serie.`);
+          m2.set(c, b.dataset.nino);
+          calleSel = null;
+          dibujar();
+        })
+      );
+      $('#mn-cancelar', h).addEventListener('click', cerrarHoja);
+      $('#mn-guardar', h).addEventListener('click', () => {
+        const asig = [];
+        let num = 0;
+        for (const m2 of series) {
+          if (!m2.size) continue;
+          num++;
+          for (const [c, ref] of m2) asig.push({ inscripcion_id: +ref.slice(1), serie: num, calle: c });
+        }
+        if (!asig.length) return aviso('No has puesto a nadie en ninguna serie');
+        cerrarHoja();
+        guardarSeries(p, { reemplazar: true, ...(C ? { por_serie: C } : {}), asignaciones: asig }, '✓ Series guardadas');
+      });
+    };
+    dibujar();
+  }
+
+  function hojaMoverSerie(v, p, ref) {
+    const { grupos, porRef } = seriesDe(v, p);
+    const yo = porRef.get(ref);
+    const a = v.inscritos.find((x) => x.ref === ref);
+    const max = grupos.length + 1;
+    const h = abrirHoja(`<h3>Cambiar de serie</h3><p class="suave" style="margin-top:0">${esc(nombreCompleto(a))} · ahora en serie ${yo.serie}, calle ${yo.calle}</p>
+      <div class="grid2"><label class="campo"><span>Serie</span><select class="ent" id="m-serie">${Array.from({ length: max }, (_, i) => `<option value="${i + 1}" ${i + 1 === yo.serie ? 'selected' : ''}>${i + 1}${i + 1 === max ? ' (nueva)' : ''}</option>`).join('')}</select></label>
+      <label class="campo"><span>Calle</span><select class="ent" id="m-calle">${Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}" ${i + 1 === yo.calle ? 'selected' : ''}>${i + 1}</option>`).join('')}</select></label></div>
+      <div class="peq suave" style="margin-bottom:10px">Si la calle está ocupada, se intercambian.</div>
+      <button class="btn prim blq" id="m-ok">Guardar</button>`, pintar);
+    $('#m-ok', h).addEventListener('click', () => {
+      const serie = +$('#m-serie', h).value;
+      const calle = +$('#m-calle', h).value;
+      const otro = (v.series || []).find((x) => x.categoria_prueba_id === p.cp_id && x.serie === serie && x.calle === calle && 'i' + x.inscripcion_id !== ref);
+      const asig = [{ inscripcion_id: +ref.slice(1), serie, calle }];
+      if (otro) asig.push({ inscripcion_id: otro.inscripcion_id, serie: yo.serie, calle: yo.calle });
+      cerrarHoja();
+      guardarSeries(p, { asignaciones: asig }, otro ? '✓ Intercambiados' : '✓ Cambiado');
+    });
+  }
+
+  // Apuntar los tiempos de una serie entera de una vez
+  function hojaSerie(cpId, num) {
+    const v = vistaCatLocal(catId);
+    const p = v.pruebas.find((x) => x.cp_id === cpId);
+    const { grupos } = seriesDe(v, p);
+    const idx = grupos.findIndex(([n]) => n === num);
+    if (idx < 0) return;
+    const g = grupos[idx][1];
+    const sig = grupos.slice(idx + 1).find(([, gg]) => gg.some((x) => !tieneResultado(v, x.a, p)));
+    const actual = (a) => {
+      const c = v.celdas.get(claveCelda(a.ref, p.cp_id, 1));
+      return c && !c.borrada ? c : null;
+    };
+    const h = abrirHoja(`<h3>Serie ${num} · ${esc(p.nombre)}</h3><p class="peq suave" style="margin-top:0">Escribe el tiempo de cada calle (ej. 9.85 o 1:45.30)</p>
+      <form id="fs" autocomplete="off">${g
+        .map((x, i) => {
+          const c = actual(x.a);
+          const est = c && c.estado !== 'valida' ? c.estado : '';
+          return `<div class="fila" style="margin-bottom:4px"><span class="etq gris" style="min-width:34px;text-align:center">C${x.calle}</span>
+            <span class="crece nom" style="font-size:15px">${esc(x.a.nombre)}</span>
+            <input name="t${i}" inputmode="decimal" class="ent" style="width:112px;min-height:50px;font-size:20px;font-weight:800;text-align:center" value="${c && c.estado === 'valida' ? esc(N.fmtMarca(c.valor, 'tiempo')) : ''}" ${est ? 'disabled' : ''} placeholder="${est === 'no_presentado' ? 'NP' : est === 'descalificado' ? 'DQ' : ''}" enterkeyhint="${i < g.length - 1 ? 'next' : 'done'}">
+            <select class="ent" name="e${i}" style="width:66px;min-height:50px;font-size:14px;padding:0 4px"><option value="">—</option><option value="no_presentado" ${est === 'no_presentado' ? 'selected' : ''}>NP</option><option value="descalificado" ${est === 'descalificado' ? 'selected' : ''}>DQ</option></select></div>
+            <div class="err-campo" id="se${i}" style="margin:0 0 6px 40px"></div>`;
+        })
+        .join('')}
+      <div class="${sig ? 'grid2' : ''}" style="margin-top:10px"><button class="btn ok blq" data-acc="g">Guardar serie</button>${sig ? `<button class="btn prim blq" data-acc="s">Guardar y serie ${sig[0]} ›</button>` : ''}</div></form>`, pintar);
+    const f = $('#fs', h);
+    g.forEach((x, i) => {
+      f['e' + i].addEventListener('change', () => {
+        const inp = f['t' + i];
+        inp.disabled = !!f['e' + i].value;
+        if (inp.disabled) inp.value = '';
+      });
+    });
+    const inputs = $$('input', f);
+    inputs.forEach((inp, k) => inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && k < inputs.length - 1) { e.preventDefault(); inputs[k + 1].focus(); } }));
+    setTimeout(() => { const pr = inputs.find((x) => !x.disabled && !x.value); if (pr) pr.focus(); }, 260);
+    let acc = 'g';
+    $$('[data-acc]', f).forEach((b) => b.addEventListener('click', () => (acc = b.dataset.acc)));
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const deseos = [];
+      let error = false;
+      g.forEach((x, i) => {
+        $('#se' + i, f).textContent = '';
+        const est = f['e' + i].value;
+        if (est) return deseos.push([x.a, { estado: est, valor: null }]);
+        const r = N.leerMarca(f['t' + i].value, 'tiempo');
+        if (r.error) {
+          $('#se' + i, f).textContent = r.error;
+          error = true;
+        } else deseos.push([x.a, r.vacio ? null : { estado: 'valida', valor: r.valor }]);
+      });
+      if (error) return;
+      let n = 0;
+      for (const [a, d] of deseos) {
+        const c = actual(a);
+        const igual = (!c && !d) || (c && d && c.estado === d.estado && (c.valor === d.valor || Math.abs(Number(c.valor) - Number(d.valor)) < 0.0005));
+        if (!igual) {
+          encolarMarca(s.competicion.id, catId, a.ref, p.cp_id, 1, d);
+          n++;
+        }
+      }
+      aviso(n ? `✓ Serie ${num} guardada${navigator.onLine ? '' : ' en el móvil'}` : 'Sin cambios');
+      cerrarHoja();
+      if (acc === 's' && sig) setTimeout(() => hojaSerie(cpId, sig[0]), 240);
+    });
   }
 
   // ---------------- MODO POR TURNOS ----------------
@@ -2371,7 +2746,7 @@ async function vistaAdminCompeticion(id) {
 
 function hojaCategoria(compId, cat, catalogo, alGuardar) {
   const activos = catalogo.filter((p) => p.activa || (cat && cat.pruebas.some((x) => x.prueba_id === p.id)));
-  let sel = cat ? cat.pruebas.map((p) => ({ prueba_id: p.prueba_id, intentos: p.intentos_propios })) : [];
+  let sel = cat ? cat.pruebas.map((p) => ({ prueba_id: p.prueba_id, intentos: p.intentos_propios, por_serie: p.por_serie || null })) : [];
   const h = abrirHoja(`<h3>${cat ? 'Editar' : 'Nueva'} categoría</h3>
     <form id="f">
       <label class="campo"><span>Nombre</span><input class="ent" name="nombre" required maxlength="60" value="${esc(cat ? cat.nombre : '')}" placeholder="Ej.: Prebenjamín"></label>
@@ -2427,6 +2802,7 @@ function hojaCategoria(compId, cat, catalogo, alGuardar) {
         s.intentos = +x.value === 6 ? 6 : null;
       })
     );
+    $$('[data-serie]', h).forEach((x) => x.addEventListener('change', () => (sel[+x.dataset.serie].por_serie = x.value ? +x.value : null)));
     $$('[data-up]', h).forEach((x) =>
       x.addEventListener('click', () => {
         const i = +x.dataset.up;

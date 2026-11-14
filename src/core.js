@@ -264,6 +264,23 @@ const Nucleo = (() => {
     return { terminado: true };
   }
 
-  return { turnoIntentos, turnoAltura, fmtTiempo, fmtMarca, leerMarca, resumen, clasificarPrueba, clasificacionGeneral, TEXTO_TIPO, infoAltura, RE_ALTURA, textoAltura, puntosDe, cfgPuntos };
+
+  // Reparte una lista en series equilibradas de como mucho «max» (10 niños, máx. 8 -> 5 + 5)
+  function hacerSeries(lista, max) {
+    const n = lista.length;
+    if (!n) return [];
+    const num = Math.ceil(n / max);
+    const base = Math.floor(n / num);
+    const resto = n % num;
+    const r = [];
+    let k = 0;
+    for (let s = 1; s <= num; s++) {
+      const tam = base + (s <= resto ? 1 : 0);
+      for (let c = 1; c <= tam; c++) r.push({ item: lista[k++], serie: s, calle: c });
+    }
+    return r;
+  }
+
+  return { hacerSeries, turnoIntentos, turnoAltura, fmtTiempo, fmtMarca, leerMarca, resumen, clasificarPrueba, clasificacionGeneral, TEXTO_TIPO, infoAltura, RE_ALTURA, textoAltura, puntosDe, cfgPuntos };
 })();
 if (typeof module !== 'undefined') module.exports = Nucleo;

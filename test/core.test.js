@@ -77,3 +77,5 @@ console.log(ok, 'pruebas del núcleo OK (con altura y puntos)');
   t('altura: fin cuando todos eliminados', () => { salta(ninos[1], 0.85, 'XXX'); salta(ninos[0], 0.9, 'XXX'); assert.equal(T([0.8, 0.85, 0.9]).terminado, true); });
 }
 console.log(ok, 'pruebas del núcleo con turnos');
+t('series equilibradas', () => { const tam = (n, m) => { const r = N.hacerSeries(Array.from({ length: n }, (_, i) => i), m); const c = {}; r.forEach((x) => (c[x.serie] = (c[x.serie] || 0) + 1)); return Object.values(c); }; assert.deepEqual(tam(10, 8), [5, 5]); assert.deepEqual(tam(17, 8), [6, 6, 5]); assert.deepEqual(tam(8, 8), [8]); assert.deepEqual(tam(3, 8), [3]); });
+console.log(ok, 'pruebas del núcleo con series');

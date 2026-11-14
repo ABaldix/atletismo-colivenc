@@ -1,7 +1,7 @@
 import assert from 'assert/strict';
 import { pool, env, cargarWorker } from './entorno.mjs';
 import { execSync } from 'child_process';
-execSync('psql -q -h /tmp -p 5433 -U postgres -f test/schema.sql -f migraciones/002-altura-y-puntos.sql -f migraciones/003-orden-actuacion.sql 2>/dev/null');
+execSync('psql -q -h /tmp -p 5433 -U postgres -f test/schema.sql -f migraciones/002-altura-y-puntos.sql -f migraciones/003-orden-actuacion.sql -f migraciones/004-series.sql 2>/dev/null');
 const W = await cargarWorker();
 let ok = 0;
 const t = async (nombre, fn) => { try { await fn(); ok++; console.log('  ✓', nombre); } catch (e) { console.log('  ✗', nombre, '\n    ', e.message); process.exitCode = 1; } };
@@ -181,6 +181,22 @@ await t('orden de actuación', async () => {
   const lista = (await req('GET', '/api/juez/categoria/' + pre, null, J)).d.inscritos;
   assert.equal(lista[lista.length - 1].inscripcion_id, r.d.inscripcion.inscripcion_id);
   assert.equal((await req('PUT', '/api/juez/orden', { categoria_id: pre, inscripciones: nuevo }, Jotra)).s, 404);
+});
+await t('series: crear, mover, colisión y otra competición', async () => {
+  const cat = (await req('GET', '/api/juez/categoria/' + cats['Benjamín'], null, J)).d;
+  const cp60 = cat.pruebas.find((p) => p.nombre === '60 m').cp_id;
+  const ids = [];
+  for (const n of ['S1', 'S2', 'S3', 'S4', 'S5']) ids.push((await req('POST', '/api/juez/inscribir', { categoria_id: cats['Benjamín'], client_uuid: uuid(), atleta: { nombre: n, anio_nacimiento: 2017 } }, J)).d.inscripcion.inscripcion_id);
+  let r = await req('PUT', '/api/juez/series', { categoria_prueba_id: cp60, por_serie: 3, reemplazar: true, asignaciones: ids.map((id, i) => ({ inscripcion_id: id, serie: i < 3 ? 1 : 2, calle: i < 3 ? i + 1 : i - 2 })) }, J);
+  assert.equal(r.s, 200, JSON.stringify(r.d)); assert.equal(r.d.series.length, 5);
+  r = await req('PUT', '/api/juez/series', { categoria_prueba_id: cp60, asignaciones: [{ inscripcion_id: ids[0], serie: 2, calle: 1 }] }, J); assert.equal(r.s, 409);
+  r = await req('PUT', '/api/juez/series', { categoria_prueba_id: cp60, asignaciones: [{ inscripcion_id: ids[0], serie: 2, calle: 3 }] }, J); assert.equal(r.s, 200);
+  const c2 = (await req('GET', '/api/juez/categoria/' + cats['Benjamín'], null, J)).d; assert.equal(c2.pruebas.find((p) => p.cp_id === cp60).por_serie, 3); assert.equal(c2.series.find((x) => x.inscripcion_id === ids[0]).serie, 2);
+  assert.equal((await req('PUT', '/api/juez/series', { categoria_prueba_id: cp60, asignaciones: [] }, Jotra)).s, 404);
+  assert.equal((await req('PUT', '/api/juez/series', { categoria_prueba_id: cpPelota, asignaciones: [] }, J)).s, 400);
+  assert.equal((await req('PUT', '/api/juez/series', { categoria_prueba_id: cp60, asignaciones: [{ inscripcion_id: insLucia.inscripcion_id, serie: 3, calle: 1 }] }, J)).s, 400);
+  const pub = await req('GET', '/api/publico/competicion/' + comp); assert.ok(pub.d.series.length >= 5);
+  r = await req('PUT', '/api/juez/series', { categoria_prueba_id: cp60, quitar: ids[4] }, J); assert.equal(r.d.series.length, 4);
 });
 await t('editar dorsal del niño', async () => assert.equal((await req('PUT', '/api/juez/inscripcion/' + insLucia.inscripcion_id, { dorsal: '7' }, J)).s, 200));
 await t('mover categoría', async () => { await req('POST', `/api/admin/categorias/${cats['Infantil']}/mover`, { dir: 'arriba' }, A); const c = (await req('GET', '/api/admin/competiciones/' + comp, null, A)).d.categorias; assert.deepEqual(c.map((x) => x.nombre), ['Prebenjamín', 'Benjamín', 'Infantil', 'Alevín']); });
